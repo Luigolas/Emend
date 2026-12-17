@@ -44,7 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if id == "configured" { client = try? AI.client() }
                 else if let m = ModelStore.shared.model(id), ModelStore.shared.installed.contains(id) { client = LocalClient(model: m, path: ModelStore.shared.path(m).path) }
                 guard let client else { print("No such installed model: \(id)"); exit(1) }
-                let r = await EvalSet.run(client)
+                // `--first-language Spanish` scores the prompt as it is sent for a writer whose main language is another one.
+                let first = CommandLine.arguments.firstIndex(of: "--first-language").flatMap { $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1] : nil }
+                let r = await EvalSet.run(client, firstLanguage: first)
                 var ok = r.fixed >= 0.85 && r.kept >= 0.95
                 if let local = client as? LocalClient {
                     let sug = await EvalSet.runSuggestions(path: local.path)
@@ -57,6 +59,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 LlamaEngine.shutdownAll()
                 exit(ok ? 0 : 2)
+            }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--realtest"), i + 1 < CommandLine.arguments.count {
+            // The owner's own sentences against Grammarly's answers (RealSet): a local model id, or "configured".
+            let id = CommandLine.arguments[i + 1]
+            // A bare binary has its own, empty settings: read the app's, so the run is checked as the owner's text is.
+            if Bundle.main.bundleIdentifier == nil { UserDefaults.standard.addSuite(named: AppIdentity.fallbackID) }
+            if let f = CommandLine.arguments.firstIndex(of: "--file"), f + 1 < CommandLine.arguments.count {
+                guard let read = RealSet.read(CommandLine.arguments[f + 1]) else { print("Can't read \(CommandLine.arguments[f + 1])"); exit(1) }
+                RealSet.fromFile = read
+            }
+            Task {
+                var client: LLMClient?
+                var label = id
+                if id == "replay", i + 2 < CommandLine.arguments.count, let rows = RealSet.saved(in: CommandLine.arguments[i + 2]) {
+                    await RealSet.run(nil, label: "replies saved in \((CommandLine.arguments[i + 2] as NSString).lastPathComponent)", replay: rows)
+                    exit(0)
+                }
+                if id == "configured" {
+                    client = try? AI.client()
+                    let s = AppSettings.shared
+                    label = s.engine == .cloud ? "\(s.provider.rawValue): \(s.checkModel)" : s.engine.rawValue
+                } else if let m = ModelStore.shared.model(id), ModelStore.shared.installed.contains(id) {
+                    client = LocalClient(model: m, path: ModelStore.shared.path(m).path)
+                    label = "local: \(m.name)"
+                }
+                guard let client else { print("No such installed model, or no AI set up: \(id)"); exit(1) }
+                await RealSet.run(client, label: label)
+                LlamaEngine.shutdownAll()
+                exit(0)
             }
             return
         }

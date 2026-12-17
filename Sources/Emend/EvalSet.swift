@@ -95,8 +95,8 @@ enum EvalSet {
 
     /// Runs the set through `client` in batches and prints the score. Returns (mistakes fixed, correct kept) as fractions.
     @MainActor
-    static func run(_ client: LLMClient, verbose: Bool = true) async -> (fixed: Double, kept: Double) {
-        let system = CorrectPrompt.system(languageName: "English (US)")
+    static func run(_ client: LLMClient, verbose: Bool = true, firstLanguage: String? = nil) async -> (fixed: Double, kept: Double) {
+        let system = CorrectPrompt.system(languageName: "English (US)", firstLanguage: firstLanguage)
         var fixed = 0, partly = 0, kept = 0
         var misses: [String] = []
         let start = Date()

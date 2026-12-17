@@ -13,12 +13,14 @@ enum GrammarService {
         let quote = TextTools.quoteStart(text) ?? Int.max
         let sentences = TextTools.sentences(text).filter { $0.text.count >= 3 && $0.range.location < quote }
         var ai: [Issue] = []
+        var read: [NSRange] = []
         WordDiff.language = language
+        ChatRules.sync()
 
         let tooSmall = s.engine == .local && (ModelStore.shared.model(s.localModelID).map { !$0.checksGrammar } ?? false)
         if !tooSmall, let client = try? AI.client() {
             let size = s.engine == .cloud && !s.provider.isLocal ? 20 : 4
-            let system = CorrectPrompt.system(languageName: language.name, dictionary: s.dictionary, preferences: s.customInstructions)
+            let system = CorrectPrompt.system(languageName: language.name, dictionary: ChatRules.terms(in: text, checked: language).sorted() + s.dictionary, preferences: s.customInstructions)
             for start in stride(from: 0, to: sentences.count, by: size) {
                 let batch = Array(sentences[start..<min(start + size, sentences.count)])
                 var byID: [Int: String] = [:]
@@ -26,6 +28,7 @@ enum GrammarService {
                 let user = CheckPrompt.user(byID.sorted { $0.key < $1.key }.map { ($0.key, $0.value) })
                 guard let raw = try? await client.complete(system: system, messages: [.init(role: .user, text: user)], jsonSchema: CorrectPrompt.schema, purpose: .check),
                       let parsed = CorrectPrompt.parse(raw, sentences: byID, spaceless: language.isSpaceless) else { continue }
+                read += batch.map(\.range)
                 for (i, sentence) in batch.enumerated() {
                     for l in parsed[i + 1] ?? [] {
                         ai.append(Issue(range: NSRange(location: sentence.range.location + l.location, length: l.length), kind: l.kind,
@@ -34,16 +37,21 @@ enum GrammarService {
                 }
             }
         }
-        return merge(ai: ai, in: text, language: language, quote: quote)
+        return merge(ai: ai, in: text, language: language, quote: quote, read: read)
     }
 
     /// The AI's fixes plus the spell checker's and the offline rules' where they don't overlap.
-    static func merge(ai: [Issue], in text: String, language: WritingLanguage, quote: Int = .max) -> [Issue] {
+    /// `read`: the sentences the AI has checked. There a name the spell checker would cut in two, or its guess for a
+    /// word of the writer's other language, is left to the AI.
+    static func merge(ai: [Issue], in text: String, language: WritingLanguage, quote: Int = .max, read: [NSRange] = []) -> [Issue] {
+        let aiRead = { (r: NSRange) in read.contains { NSLocationInRange(r.location, $0) } }
         let s = AppSettings.shared
-        let dict = s.dictionarySet
-        var all = ai.filter { !dict.contains($0.original.lowercased()) }
+        let terms = ChatRules.forms(ChatRules.terms(in: text, checked: language))
+        let dict = s.dictionarySet.union(terms)
+        var all = ai.filter { !dict.contains($0.original.lowercased()) && !ChatRules.changesTerm($0.original, $0.replacement, terms) }
         func free(_ r: NSRange) -> Bool { !all.contains { NSIntersectionRange($0.range, r).length > 0 || $0.range.location == r.location } }
-        for sp in TextTools.spelling(text, language: language.spellCode, ignored: dict) where free(sp.range) { all.append(sp) }
+        for sp in TextTools.spelling(text, language: language.spellCode, ignored: dict)
+        where free(sp.range) && !(aiRead(sp.range) && (ChatRules.isGuessedSplit(sp, in: text, language: language.spellCode) || ChatRules.isBorrowedGuess(sp, checked: language))) { all.append(sp) }
         for rule in LocalRules.find(text, languageCode: language.spellCode, includeConciseness: false) where free(rule.range) { all.append(rule) }
         let ns = text as NSString
         return all.filter { $0.range.location < quote && !s.disabledKinds.contains($0.kind) && !s.ignoredSuggestions.contains($0.dismissKey) }

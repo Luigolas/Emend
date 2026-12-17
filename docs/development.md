@@ -2,6 +2,18 @@
 
 How to build, run and test Emend, and how the code fits together.
 
+## This fork
+
+This is a personal fork of [jaiedsabid/Emend](https://github.com/jaiedsabid/Emend) (the `upstream` remote). It is set up so a local build can't be mistaken for the released app or replaced by it:
+
+- **Its own bundle identifier**, `io.github.luigolas.emend` (`BUNDLE_ID` in `build.sh`, `AppIdentity.swift` for bare binaries). macOS keeps its settings and its Accessibility permission apart from the released Emend's (`app.inkwell.mac`), so both can be installed on one Mac. Run only one at a time: two would both mark the same text and compete for the shortcuts.
+- **Its own data folder**, `~/Library/Application Support/io.github.luigolas.emend`. It never reads or moves the released app's folder (`~/Library/Application Support/Emend`).
+- **The same Keychain items** as the released app (`app.inkwell.mac.apikey`, `app.inkwell.mac.vault`), so API keys and the encrypted history carry over. macOS asks once to let this build read them: choose Always Allow.
+- **No updates.** `build.sh` leaves the Sparkle feed out of `Info.plist` unless `EMEND_FEED_URL` and `EMEND_FEED_KEY` are set, so Sparkle never starts and Settings has no Updates section. With upstream's feed, Sparkle would offer to install the released Emend over this build.
+- **A signing identity made on this Mac** with `scripts/signing_identity.sh create`. It keeps the upstream name, "Inkwell Signing", so the scripts are unchanged, but it is a different certificate from the one upstream's releases are signed with.
+
+To bring in upstream's changes: `git fetch upstream && git merge upstream/main`. The fork's edits are kept small and in few places (`build.sh`, `AppIdentity.swift`, `AppFolder.swift`, `AppUpdater.swift`) to keep that merge easy.
+
 ## Requirements
 
 - A Mac with Apple silicon on macOS 15 or later.
@@ -29,7 +41,7 @@ swift build                 # debug build in .build/debug, for the command-line 
 
 **Use the fixed signing identity.** With an ad hoc signature, macOS treats every build as a new app and asks for Accessibility again. Run `scripts/signing_identity.sh create` once on a new Mac, or import your backup of the identity.
 
-After a rebuild, quit Emend and open `dist/Emend.app` again: `pkill -x Emend; open dist/Emend.app`.
+After a rebuild, `scripts/install.sh` quits the running copy, puts the new build in `/Applications/Emend.app` and starts it. It refuses to replace an app with another bundle identifier, such as the released Emend. To try a build without installing it: `pkill -x Emend; open dist/Emend.app`.
 
 ## Command-line tools
 
@@ -41,16 +53,19 @@ The same binary has a few development modes. Run them from `.build/debug/Emend` 
 | `--snapshot DIR` | Renders the main screens to PNG files in DIR: suggestion cards, the Improve panel, the menu, settings panes, onboarding and stats. Run it from the bundled app to get the real icon in the images. |
 | `--localtest MODEL_ID` | Downloads a local model if needed (for example `gemma4-e2b`, `llama32-1b`), then runs a grammar check, a rewrite and about 20 realistic next-word cases through both suggestion paths. |
 | `EMEND_CHECK_TEXT="…" … --localtest MODEL_ID` | Checks your own text instead and prints the model's raw reply, to see why a suggestion appears. |
-| `--evaltest MODEL_ID` | Scores the grammar pipeline on 60 sentences with mistakes and 30 correct ones (`EvalSet.swift`), then next-word suggestions on 26 cases. Use `configured` for the engine set in Settings. Run it after any change to a prompt or a safety check; it exits non-zero under 85% fixed, 95% kept or 80% right. |
+| `--evaltest MODEL_ID` | Scores the grammar pipeline on 60 sentences with mistakes and 30 correct ones (`EvalSet.swift`), then next-word suggestions on 26 cases. Use `configured` for the engine set in Settings. Run it after any change to a prompt or a safety check; it exits non-zero under 85% fixed, 95% kept or 80% right. Add `--first-language Spanish` to score the prompt as it is sent when the writer's main language is another one. |
+| `--realtest MODEL_ID` | Runs the owner's own sentences (kept out of the repository, in `local/real-sentences.json`), each with the text Grammarly turned it into, through the live `Checker` with the saved settings, one message per request. For each it prints four results: `old` (the filter without `ChatRules.widerFixes`), `filter` (the same reply, wider filter), `new` (what the app shows now, with the first-language prompt) and `style` (the Clarity or tone rewrite accepted too). Use `configured` for the engine set in Settings. `--realtest replay FILE` scores the replies saved in an earlier run's output again without asking a model: use it to see what a filter change does. `--realtest configured --file PATH` runs the sentences in a file instead (one per line, `text => what it should become`, or the text alone when it must stay as it is). |
 | `--aitest` | Runs a check and a rewrite against the AI engine set up in Settings. Cloud engines use your key and cost a little. |
 | `--models PROVIDER` | Lists the models a provider offers with your key (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`). |
+
+To try another model or engine for one run without touching the saved settings, pass the setting as an argument. Settings are stored as JSON inside data values, so the value is the hex of the JSON in angle brackets: `-engine '<226f6e44657669636522>'` is `"onDevice"`. A plain string is ignored without an error.
 
 ## Logs and settings
 
 - **Diagnostic log:** `~/Library/Logs/Emend.log`. It records the app in front, the field type, issue counts and underline positions. It must never contain the user's text.
-- **Settings:** `defaults read app.inkwell.mac`. Values are JSON-encoded, so string values appear as hex bytes.
-- **Data:** `~/Library/Application Support/Emend`, holding `Models/` (downloaded GGUF files) and `stats.json`.
-- **API keys:** login Keychain, service `app.inkwell.mac.apikey`, one item per provider.
+- **Settings:** `defaults read io.github.luigolas.emend`. Values are JSON-encoded, so string values appear as hex bytes.
+- **Data:** `~/Library/Application Support/io.github.luigolas.emend`, holding `Models/` (downloaded GGUF files) and `stats.json`.
+- **API keys:** login Keychain, service `app.inkwell.mac.apikey`, one item per provider (shared with the released app).
 
 ## How the code fits together
 
@@ -65,6 +80,8 @@ All sources are in `Sources/Emend`.
 | `EditorPanel.swift` | The editor window for text Emend can't mark in place, and `GrammarService`, which checks a whole text in one go. |
 | `Vault.swift` | Encrypted local files (AES-GCM, key in the Keychain) for the opt-in fix history and writing memory; the fix topics; read aloud. |
 | `EvalSet.swift` | The sentences and cases with known answers behind `--evaltest`. |
+| `RealSet.swift` | `--realtest`: runs the owner's sentences (read from `local/real-sentences.json`, which is not committed) through the live checker and compares with Grammarly's answers. |
+| `ChatRules.swift` | Rules for chat writing, checked against Grammarly. Casual openers ("ok", "nah") keep their small letter. A name the spell checker would cut in two is left to the AI. `widerFixes` lets the grammar pass keep corrections its filter used to drop ("said me" → "told me"), refuses a reply that changes a number, adds a phrase, cuts a name down or swaps a word for its opposite, and gives a fix on a sentence's first word its capital. A short message is placed in one of the writer's two languages (main and second). The grammar prompt is told the writer's first language when the text is in another one. |
 | `Rules.swift` | Instant offline English rules: doubled words, a/an, confused words, spacing, intro commas, wordy phrases. |
 | `Autocomplete.swift` | Next-word suggestions. With local models it continues the text directly and scores each word by probability; with cloud and Apple models it uses an instruction prompt. Also handles macOS word completions, the Tab, → and Esc key tap, and accepting. |
 | `LlamaEngine.swift` | llama.cpp wrapper: loading models, chat formatting, grammar-constrained JSON, plain continuation with token healing, and reusing the prompt prefix between requests. |

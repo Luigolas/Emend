@@ -6,3 +6,6 @@ Vendor/
 
 # Private release notes (key locations, backups); kept local only
 docs/releasing.md
+
+# The owner's own sentences for --realtest; never committed
+local/

@@ -88,12 +88,160 @@ enum SelfTest {
         check(TextTools.isSkippable("API") && TextTools.isSkippable("user@x.com") && !TextTools.isSkippable("hello"), "skips acronyms and addresses")
 
         // Local punctuation rules
-        let pt = "can you send me the report by tomorrow\nThanks for the help today. we should meet again soon"
+        let pt = "can you send me the report by tomorrow\nThanks for the help today. we should meet again soon\nAnd one more thing to do"
         let pis = TextTools.punctuation(TextTools.sentences(pt), skip: { _ in false })
         check(pis.contains { $0.original == "tomorrow" && $0.replacement == "tomorrow?" }, "question gets a question mark")
         check(pis.contains { $0.original == "soon" && $0.replacement == "soon." }, "missing full stop is flagged")
         check(pis.contains { $0.original == "can" && $0.replacement == "Can" } && pis.contains { $0.original == "we" && $0.replacement == "We" }, "lowercase sentence start is flagged")
         check(!pis.contains { $0.original == "today." }, "finished sentence is left alone")
+        check(!pis.contains { $0.original == "do" }, "the end of the text needs no full stop")
+        let chat = TextTools.punctuation(TextTools.sentences("ok, but how do I know which one\nnah bro, I think it works. is that the one\nis that one ready to print"), skip: { _ in false })
+        check(!chat.contains { $0.kind == .capitalization && ["ok,", "nah"].contains($0.original) }, "casual openers keep their small letter")
+        check(chat.contains { $0.original == "is" && $0.replacement == "Is" } && chat.contains { $0.original == "print" && $0.replacement == "print?" },
+              "other sentence starts still get a capital, and a question its mark at the end of the text")
+        let opener = CorrectPrompt.issues(from: "ok, i think original design works better", to: "Ok, I think the original design works better")
+        check(opener.count == 2 && !opener.contains { $0.original == "ok," }, "the model's capital on a casual opener is dropped")
+        check(ChatRules.isSplit("snapmaker", "snap maker") && ChatRules.isSplit("grammarly", "gram-marly") && !ChatRules.isSplit("alot", "allot") && !ChatRules.isSplit("recieve", "receive"), "a spelling fix that only splits a word is recognised")
+        do {
+            // What counts as a correction in chat text (ChatRules). Invented sentences, English unless said otherwise.
+            let saved = WordDiff.language
+            WordDiff.language = WritingLanguage.find("en-US")
+            let fix = { (a: String, b: String) in CorrectPrompt.issues(from: a, to: b).map { "\($0.original)→\($0.replacement)" } }
+            check(fix("ok i think it works fine now", "Ok, I think it works fine now") == ["ok→ok,", "i→I"], "chat: a casual opener keeps its small letter and still gets the model's comma")
+            check(ChatRules.isCasualOpener("jajajaja") && ChatRules.isCasualOpener("hmmm,") && !ChatRules.isCasualOpener("Hmm") && !ChatRules.isCasualOpener("um")
+                  && !ChatRules.isCasualOpener("home"), "chat: a stretched opener counts, an ordinary word doesn't")
+            check(fix("lets do pick the blue one for now", "let's pick the blue one for now") == ["lets do→Let's"], "chat: an apostrophe fix that drops a word is kept, with the sentence's capital")
+            check(fix("she said me that the shop was closed", "She told me that the shop was closed").contains("said→told"), "chat: say for tell is a correction, not a synonym")
+            check(fix("Is there anyway to open it from here", "Is there any way to open it from here") == ["anyway→any way"], "chat: one word that should be two")
+            check(fix("i use grammarly for all my emails", "I use grammar for all my emails") == ["i→I"], "chat: a name is not cut down to the word inside it")
+            let numbers = fix("We have 34 open tickets since monday", "We have 43 open tickets since Monday")
+            check(numbers == ["monday→Monday"] && fix("it costs 1000 euros and i like it", "It costs 1,000 euros and I like it").contains("1000→1,000"),
+                  "chat: a number is not changed, only the way it is written")
+            check(fix("btw i think the build is broken", "BTW, I think the build is broken") == ["i→I"]
+                  && fix("I will send the report today", "I will not send the report today").isEmpty
+                  && fix("My sister forgot his keys at home", "My sister forgot her keys at home") == ["his→her"]
+                  && fix("We go there oftenly in the summer", "We go there often in the summer") == ["oftenly→often"],
+                  "chat: capitals for shorthand and an added \"not\" are refused; his for her and a made-up word form are corrections")
+            check(fix("I have 34 years and I work here since 2019", "I have been here for 34 years and I have worked here since 2019").isEmpty
+                  && fix("I have 34 years and I work here since 2019", "I am 34 years old and I have worked here since 2019") == ["have→am", "years→years old", "work→have worked"]
+                  && fix("We walk to the office every single day", "We didn't walk to the office every single day").isEmpty
+                  && !fix("She has not never eaten sushi with us", "She has never eaten sushi with us").isEmpty && !fix("i dont like the new one", "I don't like the new one").isEmpty
+                  && fix("I have 34 years and I work here since 2019", "I have 34 years of experience and I have worked here since 2019") == ["work→have worked"]
+                  && fix("I woke at six and it are late", "I woke up at six and it is late") == ["woke→woke up", "are→is"]
+                  && fix("What means this word in english", "What does this word mean in English") == ["english→English"]
+                  && fix("The refund is $5 for each order", "The refund is €5 for each order").isEmpty
+                  && fix("I hardly work on fridays", "I work hard on Fridays") == ["fridays→Fridays"]
+                  && fix("I am no my way to the office", "I am on my way to the office") == ["no→on"]
+                  && fix("Npm install fails on my machine", "npm install fails on my machine") == ["Npm→npm"]
+                  && fix("they talk eachother every day and i like it", "They talk to each other every day and I like it").contains("eachother→to each other"),
+                  "chat: a sentence with an added phrase is not applied in part; the small correction is")
+            check(fix("You can open it before lunch", "You can't open it after lunch").isEmpty, "chat: a word is not swapped for its opposite")
+            check(CorrectPrompt.kind(of: "ibm", to: "IBM") == .capitalization && CorrectPrompt.kind(of: "ok", to: "OK") == nil, "chat: an acronym name gets its capitals, \"ok\" doesn't")
+            ChatRules.widerFixes = false
+            check(!fix("she said me that the shop was closed", "She told me that the shop was closed").contains("said→told"), "chat: the wider rules can be turned off")
+            ChatRules.widerFixes = true
+            WordDiff.language = WritingLanguage.find("es")
+            check(fix("haber si viene mañana por la tarde", "a ver si viene mañana por la tarde").first?.hasSuffix("→A ver") == true, "chat: a fix on the first word carries the sentence's capital")
+            check(fix("Sino llegas pronto, empezamos sin ti", "Si no llegas pronto, empezamos sin ti") == ["Sino→Si no"], "chat: a negative that was run together is a spelling fix, not a change of meaning")
+            WordDiff.language = saved
+            let plainPrompt = CorrectPrompt.system(languageName: "English (US)"), hinted = CorrectPrompt.system(languageName: "English (US)", firstLanguage: "Spanish")
+            check(!plainPrompt.contains("first language") && !plainPrompt.contains("\"id\":5") && hinted.contains("first language is Spanish") && hinted.contains("\"id\":5"),
+                  "chat: the first language reaches the grammar prompt only when given")
+            let es = WritingLanguage.find("es"), en = WritingLanguage.find("en-US")
+            check(ChatRules.ownLanguage(of: "ok go ahead then", main: es, other: en) == en && ChatRules.ownLanguage(of: "vale, lo miro luego", main: es, other: en) == es
+                  && ChatRules.ownLanguage(of: "ok", main: es, other: en) == nil && ChatRules.ownLanguage(of: "ok go ahead then", main: es, other: nil) == nil,
+                  "chat: a short message is placed in one of the writer's two languages")
+            let ends = TextTools.punctuation(TextTools.sentences("I think the first one works well\nThanks"), skip: { _ in false })
+            check(!ends.contains { $0.replacement == "well." }, "chat: a short sign-off after the last sentence doesn't bring the full stop back")
+
+            // The same rules in the live checker, where the spell checker also has a say.
+            let live = { (text: String, corrected: String) -> [Issue] in
+                let c = Checker()
+                c.load(text)
+                c.seed(sentence: text, corrected: corrected)
+                return c.issues
+            }
+            let reads = AppSettings.shared.isActive
+            let name = live("I bought a snapmaker printer yesterday", "I bought a Snapmaker printer yesterday")
+            check(name.contains { $0.replacement == "Snapmaker" } && !name.contains { $0.replacement.contains(" ") }, "chat live: a name the spell checker doesn't know is capitalised, not cut in two")
+            let untouched = live("I bought a snapmaker printer yesterday", "I bought a snapmaker printer yesterday")
+            check(!reads || !untouched.contains { $0.original == "snapmaker" && $0.replacement.contains(" ") }, "chat live: a guessed split is not shown while the AI reads the text")
+            let glued = live("I see them everytime I go to the office", "I see them everytime I go to the office")
+            check(glued.contains { $0.original == "everytime" && $0.replacement == "every time" }, "chat live: a real run-together word is still offered when the model leaves it")
+            let wide = live("Please accept it at sysyem level for me today", "Please accept it at the system level for me today")
+            check(wide.contains { $0.original == "sysyem" && $0.replacement == "the system" } && !wide.contains { $0.replacement == "system" },
+                  "chat live: the AI's fix with an added word beats the spell checker's")
+            let dropped = live("I will definately go to the office with them tomorrow", "I will go to the office with them tomorrow")
+            check(dropped.contains { $0.replacement == "definitely" } && !dropped.contains { $0.replacement == "will" }, "chat live: the model can't drop a misspelled word; the spell checker fixes it")
+            let made = live("She teached me how to use it yesterday", "She taught me how to use it yesterday")
+            let named = live("I use the grammarly every day for my emails", "I use Grammarly every day for my emails")
+            check(made.contains { $0.original == "teached" && $0.replacement == "taught" } && named.contains { $0.replacement == "Grammarly" },
+                  "chat live: a made-up verb form and a name with an article take the model's fix, not a spell checker guess")
+            // A word of the writer's other language, put in quotation marks, is a term: left alone there and elsewhere.
+            if NSSpellChecker.shared.availableLanguages.contains(es.spellCode) {
+                let asked = "I registered as \"autonomo\" last year, so I pay the autonomo fee every month."
+                check(ChatRules.isBorrowed("autonomo", checked: en, from: [es]) && ChatRules.isBorrowed("posible", checked: en, from: [es])
+                      && !ChatRules.isBorrowed("recomended", checked: en, from: [es]) && !ChatRules.isBorrowed("folder", checked: en, from: [es])
+                      && !ChatRules.isBorrowed("autonomo", checked: en, from: []), "terms: a word of the writer's other language is told from a misspelling")
+                check(ChatRules.terms(in: asked, checked: en, from: [es]) == ["autonomo"] && ChatRules.terms(in: "Use the \"recomended\" setting, it's fine", checked: en, from: [es]).isEmpty
+                      && ChatRules.terms(in: "I don't know, it's the 'posible' one", checked: en, from: [es]) == ["posible"], "terms: only a quoted word of the other language is a term")
+                check(ChatRules.changesTerm("\"autonomo\",", "\"autonomy\",", ["autonomo"]) && !ChatRules.changesTerm("as \"autonomo\",", "as an \"autonomo\",", ["autonomo"])
+                      && !ChatRules.changesTerm("posible", "possible", ["autonomo"]), "terms: a fix may add to a term but not change it")
+                check(ChatRules.terms(in: "my activity as \"autonomo,\" could you sort it", checked: en, from: [es]) == ["autonomo"]
+                      && ChatRules.changesTerm("this autonomo folder", "this folder", ["autonomo"]) && ChatRules.changesTerm("as \"autonomo\" in the autonomo way", "as \"autonomo\" in the usual way", ["autonomo"]),
+                      "terms: a comma inside the quotation marks, and a fix that drops one of two mentions")
+                ChatRules.ownForTests = [es, en]
+                let term = live(asked, asked.replacingOccurrences(of: "autonomo", with: "autonomy"))
+                check(!term.contains { $0.original.contains("autonomo") }, "terms live: neither the model nor the spell checker changes a quoted term")
+                let article = live(asked, asked.replacingOccurrences(of: "as \"autonomo\"", with: "as an \"autonomo\""))
+                check(article.contains { $0.replacement == "as an" } && !article.contains { $0.original.contains("autonomo") }, "terms live: a fix next to a term is still offered")
+                let owned = "I work as an \"autonomo\" and the autonomo's taxes are high for most autonomos"
+                check(!live(owned, owned).contains { $0.original.contains("autonomo") }, "terms live: a term's plural and possessive are left alone too")
+                // Without quotation marks the model decides, and the spell checker's guess only shows when it gave no verdict.
+                let reply = { (text: String, corrected: String?) -> [Issue] in
+                    let c = Checker()
+                    c.load(text)
+                    c.seedReply(sentence: text, corrected: corrected)
+                    return c.issues
+                }
+                let plain = "It is not posible to print this part today"
+                check(!reads || !reply(plain, plain).contains { $0.original == "posible" }, "terms live: a word of the other language that the model kept gets no spell checker guess")
+                check(reply(plain, plain.replacingOccurrences(of: "posible", with: "possible")).contains { $0.original == "posible" && $0.replacement == "possible" }
+                      && live("I think the precio they sent is fine for them today", "I think the price they sent is fine for them today").contains { $0.replacement == "price" },
+                      "terms live: the model's fix for such a word is shown")
+                check(reply("I have 34 years and it is not posible to work here", "I have been here for 34 years and it is not possible to work here").contains { $0.original == "posible" && $0.replacement == "possible" }
+                      && reply(plain, nil).contains { $0.original == "posible" }, "terms live: when the model's reply is refused or missing, the spell checker's fix shows")
+                check(!reads || !reply("She is preparing her oposiciones this year", "She is preparing for her civil service exams this year").contains { $0.original == "oposiciones" },
+                      "terms live: a term the model translated doesn't bring the spell checker's guess back")
+                ChatRules.ownForTests = nil
+            }
+            check(ChatRules.unanswered("{\"sentences\":[{\"id\":1,\"text\":\"\"},{\"id\":2,\"text\":\"Fine.\"}]}", sentences: [1: "It is fine.", 2: "Fine.", 3: "Ok then."]) == [1, 3]
+                  && ChatRules.unanswered("not json", sentences: [1: "It is fine."]).isEmpty, "chat: a sentence the model returned empty or left out counts as unanswered")
+            // "Accept all" as one edit: fixes across plain words are joined, not across a mention, a link or a line.
+            let many = "He go their every day, and @ana have a dog.\nShe go too"
+            let at = { (w: String, r: String) -> Issue in Issue(range: (many as NSString).range(of: w), kind: .grammar, original: w, replacement: r, explanation: "") }
+            let groups = ChatRules.joined([at("have", "has"), at("their", "there"), at("go their", "goes there"), at("She go", "She goes")].filter { $0.original != "go their" } + [at("go", "goes")], in: many)
+            check(groups.count == 3 && groups[0].edit.original == "go their" && groups[0].edit.replacement == "goes there" && groups[0].parts.count == 2
+                  && groups[1].edit.original == "have" && groups[2].edit.replacement == "She goes"
+                  && GrammarService.applyAll(groups.map(\.edit), to: many) == "He goes there every day, and @ana has a dog.\nShe goes too",
+                  "accept: fixes next to each other go in as one edit, but not across a mention or a line break")
+            // The field is read again while accepted fixes are typed in: what is left is worked out from the text as it was.
+            let was = "He go their every day and she have a dog."
+            let accepting = Checker()
+            accepting.load(was)
+            accepting.seed(sentence: was, corrected: "He goes there every day and she has a dog.")
+            if let their = accepting.issues.first(where: { $0.original == "their" }) {
+                let now = was.replacingOccurrences(of: "their", with: "there")
+                accepting.load(now)
+                accepting.didAccept([their], in: was)
+                accepting.load(now)
+                check(accepting.isChecked(now) && accepting.issues.contains { $0.replacement == "goes" } && accepting.issues.contains { $0.replacement == "has" },
+                      "accept: the fixes that are left stay when the field was read before the accept was recorded")
+            } else { check(false, "accept: the fixes that are left stay when the field was read before the accept was recorded") }
+            let other = live("Can you please send me the fiel before the meeting", "Can you please send me the file before the meeting")
+            check(other.contains { $0.original == "fiel" && $0.replacement == "file" }, "chat live: the model's word beats a spell checker guess that is a different word")
+            WordDiff.language = saved
+        }
         let listItems = TextTools.punctuation(TextTools.sentences("- buy milk and eggs today\n1. call the bank about it"), skip: { _ in false })
         check(!listItems.contains { $0.replacement.hasSuffix(".") }, "list items don't need a full stop")
         check(TextTools.punctuation(TextTools.sentences("I bought a new iPhone"), skip: { _ in false }).allSatisfy { $0.original != "iPhone" || $0.replacement == "iPhone." }, "brand casing untouched")
@@ -417,6 +565,14 @@ enum SelfTest {
         try? FileManager.default.removeItem(at: tmp)
         let replyMsgs = ChatPrompt.messages(source: "Can you join Friday?", turns: [ChatModel.Turn(prompt: "Draft a reply", instruction: QuickAction.reply.instruction, isReply: true)])
         check(replyMsgs.first?.text.contains("message I received") == true, "reply helper prompt")
+
+        // The card's sentence view: a fix is drawn into the sentence only when the sentence has its words there.
+        let cardFix = Issue(range: NSRange(location: 0, length: 3), kind: .capitalization, original: "nah", replacement: "Nah", explanation: "")
+        let ownSentence = Sentence(range: NSRange(location: 0, length: 24), text: "nah bro, that works fine")
+        let staleSentence = Sentence(range: NSRange(location: 0, length: 26), text: "Vale un vistazo. Y despues")
+        let shown = { (s: Sentence) in String(SuggestionText.make(cardFix, sentence: s, all: [cardFix]).characters) }
+        check(shown(ownSentence).contains("Nah bro, that works fine"), "card shows a fix inside its own sentence")
+        check(!shown(staleSentence).contains("despues"), "card never splices a fix into another text's sentence")
 
         print(failures == 0 ? "All passed" : "\(failures) failed")
         return failures == 0
