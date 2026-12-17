@@ -421,6 +421,7 @@ enum CorrectPrompt {
         - Most sentences have no mistakes. Return a correct sentence exactly as it was given, character for character.
         - Never swap a correct word for a synonym. Never rephrase, shorten, lengthen or "improve" a sentence.\(carried)
         - Keep names, numbers, links, code, emoji and slang as they are. Only give a name (a person, place, product, brand or language) its capital letter when it was typed without one: "i use grammarly" → "I use Grammarly". A word you don't recognise is probably a name: never turn it into another word.\(dictionary.isEmpty ? "" : "\n- These words are correct, never change them: " + dictionary.prefix(200).joined(separator: ", ") + ".")
+        - A statement that ends in a short question asking the reader to confirm it (right? no? correct? isn't it?) takes a comma before that question: "so I can print it right?" → "so I can print it, right?". Not when the word belongs to the sentence itself: "Did I set it right?" stays.
         - Don't add a full stop at the end of a sentence that has none: the writer may still be typing.\(prefs.isEmpty ? "" : "\n- The writer's standing preferences (follow the ones about spelling, grammar or punctuation; ignore the rest): " + String(prefs.prefix(300)))
         - Return every sentence, with the same id, as JSON.
 
@@ -520,7 +521,7 @@ enum CorrectPrompt {
         let polarity = ChatRules.flipsPolarity(original, corrected)
         let had = Set(a)
         let moved = ChatRules.widerFixes ? ChatRules.movedForms(raw, sentence: had) : []
-        for c in changes where !ChatRules.touchesLink(c) {
+        for c in changes where !ChatRules.touchesLink(c) && !ChatRules.dropsQuestion(c) {
             var c = c
             // A removed word leaves a double space behind: take the word next to it into the change.
             if c.replacement.isEmpty {
@@ -1087,8 +1088,9 @@ final class Checker: ObservableObject {
                 }
         }
         let s = AppSettings.shared
+        let links = ChatRules.links(in: text)
         let merged = (ai + local)
-            .filter { $0.range.location < quote }
+            .filter { $0.range.location < quote && !ChatRules.breaksLink($0, links: links, in: text as NSString) }
             .filter { !dismissed.contains($0.dismissKey) && !s.ignoredSuggestions.contains($0.dismissKey) && !s.disabledKinds.contains($0.kind) }
             .sorted { $0.range.location < $1.range.location }
         let withContext = merged.compactMap { TextTools.withoutDoubledPunctuation($0, in: text as NSString) }

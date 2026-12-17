@@ -233,6 +233,23 @@ enum SelfTest {
             check(fix("The guide is at https://example.com/guides/pla_and_petg and petg is dry", "The guide is at https://example.com/guides/PLA_and_PETG and PETG is dry") == ["petg→PETG"]
                   && fix("Write to ana@example.com about petg", "Write to Ana@example.com about PETG") == ["petg→PETG"],
                   "chat: a change inside a link or an address is not offered")
+            check(fix("The answer was correct?", "The answer was correct.").isEmpty && fix("so i can print it right?", "so I can print it, right?") == ["i→I", "it→it,"]
+                  && fix("You was there?", "You were there?") == ["was→were"],
+                  "chat: a question mark is never turned into a full stop, and the comma before a closing question is offered")
+            // The same for every check, on the live checker: no full stop after a link, no spelling fix inside one.
+            let linked = Checker()
+            let withLink = "I have saved the file you want here: wiki.example.com/en/some_page/pla_and_petg\nIn any case, the petg are dry now and it works"
+            linked.load(withLink)
+            let linkAt = (withLink as NSString).range(of: "wiki.example.com/en/some_page/pla_and_petg")
+            check(ChatRules.links(in: withLink) == [linkAt] && ChatRules.links(in: "see https://example.com/a, or ana@example.com") .count == 2
+                  && ChatRules.links(in: "input/output. Then and/or this 3/4 v1.2") .isEmpty
+                  && TextTools.punctuation(TextTools.sentences(withLink), skip: { _ in false }).contains { NSIntersectionRange($0.range, linkAt).length > 0 }
+                  && !linked.issues.contains { NSIntersectionRange($0.range, linkAt).length > 0 },
+                  "links: no check offers a change to a link, not even a full stop after it")
+            let whole = Issue(range: NSRange(location: 0, length: (withLink as NSString).length), kind: .clarity, original: withLink, replacement: withLink.replacingOccurrences(of: "I have saved", with: "I saved"), explanation: "")
+            let dotted = Issue(range: linkAt, kind: .punctuation, original: "x", replacement: (withLink as NSString).substring(with: linkAt) + ".", explanation: "")
+            check(!ChatRules.breaksLink(whole, links: [linkAt], in: withLink as NSString) && ChatRules.breaksLink(dotted, links: [linkAt], in: withLink as NSString),
+                  "links: a rewrite that keeps the link as it was is still offered")
             // Underlines in web-based fields: the pieces of text inside the field are placed in the field's text.
             let webText = "I have opened the page: https://example.com/a\nIn any case, it is a test" as NSString
             let placed = WebText.place(["I have opened the page: ", "https://example.com/a", "Send", " In any case, it is ", "a", " test"], in: webText)

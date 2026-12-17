@@ -346,15 +346,52 @@ enum ChatRules {
         return (out + changes.indices.filter { !gone.contains($0) }.map { changes[$0] }).sorted { $0.range.location < $1.range.location }
     }
 
+    /// A question the writer asked stays a question: "The answer was correct?" is not corrected to "…correct."
+    static func dropsQuestion(_ c: WordDiff.Change) -> Bool {
+        c.original.hasSuffix("?") && !c.replacement.contains("?")
+    }
+
+    // MARK: - Links
+
+    /// A link, an e-mail address or a file path: something that stops working when a letter in it changes.
+    static func isLink(_ w: Substring) -> Bool {
+        if w.contains("://") || w.lowercased().hasPrefix("www.") { return true }
+        guard w.contains("/") || w.contains("@") else { return false }
+        // A dot inside it, with a letter or a digit after: "example.com/guide", "ana@example.com", "src/main.swift".
+        return zip(w, w.dropFirst()).contains { $0 == "." && ($1.isLetter || $1.isNumber) }
+    }
+
     /// A change inside a link or an address is never a correction: the model capitalises a word in a URL as it does
     /// in the sentence ("…/pla_and_petg" → "…/PLA_and_PETG"), and the link stops working.
     static func touchesLink(_ c: WordDiff.Change) -> Bool {
-        let link = { (s: String) in
-            s.split(whereSeparator: \.isWhitespace).contains { w in
-                w.contains("://") || w.lowercased().hasPrefix("www.") || (w.contains("@") && w.contains(".")) || (w.contains("/") && w.contains(".") && w.count > 8)
-            }
-        }
+        let link = { (s: String) in s.split(whereSeparator: \.isWhitespace).contains(where: isLink) }
         return c.original != c.replacement && (link(c.original) || link(c.replacement))
+    }
+
+    /// Where the links of a text are, each one the whole run of characters between two spaces.
+    static func links(in text: String) -> [NSRange] {
+        guard text.contains("/") || text.contains("@") || text.lowercased().contains("www.") else { return [] }
+        let ns = text as NSString
+        var out: [NSRange] = []
+        var start = -1
+        for i in 0...ns.length {
+            let space = i == ns.length || (Unicode.Scalar(ns.character(at: i)).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false)
+            if space {
+                if start >= 0, isLink(Substring(ns.substring(with: NSRange(location: start, length: i - start)))) { out.append(NSRange(location: start, length: i - start)) }
+                start = -1
+            } else if start < 0 { start = i }
+        }
+        return out
+    }
+
+    /// A fix from any of the checks that would change a link: one that reaches into it, or one that covers it and
+    /// doesn't give it back exactly as it was (a full stop added to the end of a URL becomes part of the link).
+    static func breaksLink(_ issue: Issue, links: [NSRange], in text: NSString) -> Bool {
+        links.contains { l in
+            guard NSIntersectionRange(l, issue.range).length > 0 else { return false }
+            guard l.location >= issue.range.location, NSMaxRange(l) <= NSMaxRange(issue.range) else { return true }
+            return !issue.replacement.split(whereSeparator: \.isWhitespace).contains(Substring(text.substring(with: l)))
+        }
     }
 
     // MARK: - Several fixes in one edit

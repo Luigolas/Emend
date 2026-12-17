@@ -54,7 +54,9 @@ enum GrammarService {
         where free(sp.range) && !(aiRead(sp.range) && (ChatRules.isGuessedSplit(sp, in: text, language: language.spellCode) || ChatRules.isBorrowedGuess(sp, checked: language))) { all.append(sp) }
         for rule in LocalRules.find(text, languageCode: language.spellCode, includeConciseness: false) where free(rule.range) { all.append(rule) }
         let ns = text as NSString
-        return all.filter { $0.range.location < quote && !s.disabledKinds.contains($0.kind) && !s.ignoredSuggestions.contains($0.dismissKey) }
+        let links = ChatRules.links(in: text)
+        return all.filter { !ChatRules.breaksLink($0, links: links, in: ns) }
+            .filter { $0.range.location < quote && !s.disabledKinds.contains($0.kind) && !s.ignoredSuggestions.contains($0.dismissKey) }
             .compactMap { TextTools.withoutDoubledPunctuation($0, in: ns) }
             .sorted { $0.range.location < $1.range.location }
     }
