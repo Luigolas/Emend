@@ -269,40 +269,72 @@ enum ChatRules {
 
     // MARK: - A moved word
 
-    /// A word the model moved comes out of the diff as two changes, added in one place and taken out in another
-    /// ("that was my goal really" → "that was really my goal"). They are joined into one change over the words in
-    /// between, so that it is one suggestion and can't be half applied. A move across more than `reach` words, or
-    /// across a line, is dropped whole: accepting one half alone would repeat the word or lose it.
-    static func joinMoves(_ changes: [WordDiff.Change], in original: String, reach: Int = 8) -> [WordDiff.Change] {
+    /// Words the model moved come out of the diff as separate changes, added in one place and taken out in another
+    /// ("that was my goal really" → "that was really my goal"; "opened on the browser the page" → "opened the page
+    /// in the browser"). Changes that belong to one move are joined into one change over the words in between,
+    /// together with any change next to them, so that it is one suggestion and can't be half applied. A move over
+    /// more than `reach` words, or across a line, is dropped whole: one half alone would repeat words or lose them.
+    static func joinMoves(_ changes: [WordDiff.Change], in original: String, reach: Int = 10) -> [WordDiff.Change] {
         guard changes.count >= 2 else { return changes }
         let core = { (w: String) in w.lowercased().trimmingCharacters(in: .punctuationCharacters) }
         let bag = { (s: String) in WordDiff.words(s).map { core($0.word) }.filter { !$0.isEmpty } }
+        let small = { (w: String) in CorrectPrompt.functionWords.contains(w) }
         // What each change adds and takes out, as words.
         let moved = changes.map { c -> (added: [String], removed: [String]) in
             var from = bag(c.original), added: [String] = []
             for w in bag(c.replacement) { if let i = from.firstIndex(of: w) { from.remove(at: i) } else { added.append(w) } }
             return (added, from)
         }
-        var out = changes, gone = Set<Int>(), used = Set<Int>()
+        // Which changes belong together.
+        var group = Array(changes.indices)
+        func root(_ i: Int) -> Int { var i = i; while group[i] != i { i = group[i] }; return i }
+        func link(_ i: Int, _ j: Int) { group[root(i)] = root(j) }
+        var paired = Set<Int>()
+        for i in changes.indices {
+            for j in changes.indices where j != i {
+                // A word with a meaning of its own that one change puts in and the other takes out.
+                if moved[i].added.contains(where: { !small($0) && moved[j].removed.contains($0) }) { link(i, j) }
+            }
+            // Small words only ("really", "only", an article): the two ends must match, one to one.
+            guard !paired.contains(i), (1...3).contains(moved[i].added.count), moved[i].removed.isEmpty else { continue }
+            if let j = changes.indices.first(where: { j in
+                guard j != i, !paired.contains(j), moved[j].added.isEmpty else { return false }
+                var rest = moved[j].removed
+                for w in moved[i].added { guard let k = rest.firstIndex(of: w) else { return false }; rest.remove(at: k) }
+                return rest.allSatisfy(small)
+            }) { paired.insert(i); paired.insert(j); link(i, j) }
+        }
+        // A word taken out here that a change which also swaps a word puts in there: "how is it called" → "what it is called".
+        for j in changes.indices where !paired.contains(j) && moved[j].added.isEmpty && !moved[j].removed.isEmpty {
+            if let i = changes.indices.first(where: { $0 != j && !paired.contains($0) && !moved[$0].removed.isEmpty && moved[j].removed.allSatisfy(moved[$0].added.contains) }) {
+                paired.insert(i); paired.insert(j); link(i, j)
+            }
+        }
+        let roots = Set(changes.indices.filter { i in changes.indices.contains { $0 != i && root($0) == root(i) } }.map(root))
+        guard !roots.isEmpty else { return changes }
+
         let words = WordDiff.words(original), ns = original as NSString
-        // The other end of a move takes out the same words, and at most small words besides ("the document of
-        // Google Docs" → "the Google Docs document" loses its "of").
-        let takesOut = { (j: Int, added: [String]) -> Bool in
-            var rest = moved[j].removed
-            for w in added { guard let k = rest.firstIndex(of: w) else { return false }; rest.remove(at: k) }
-            return rest.allSatisfy { CorrectPrompt.functionWords.contains($0) }
-        }
-        for i in changes.indices where (1...3).contains(moved[i].added.count) && moved[i].removed.isEmpty && !used.contains(i) {
-            guard let j = changes.indices.first(where: { $0 != i && !used.contains($0) && moved[$0].added.isEmpty && takesOut($0, moved[i].added) }) else { continue }
-            used.insert(i); used.insert(j)
-            let lo = min(changes[i].range.location, changes[j].range.location), hi = max(NSMaxRange(changes[i].range), NSMaxRange(changes[j].range))
-            let span = words.filter { $0.range.location >= lo && NSMaxRange($0.range) <= hi }
-            let inside = changes.indices.filter { changes[$0].range.location >= lo && NSMaxRange(changes[$0].range) <= hi }
-            let text = ns.substring(with: NSRange(location: lo, length: hi - lo))
+        var out: [WordDiff.Change] = [], gone = Set<Int>()
+        for r in roots.sorted() {
+            var lo = Int.max, hi = 0
+            for i in changes.indices where root(i) == r { lo = min(lo, changes[i].range.location); hi = max(hi, NSMaxRange(changes[i].range)) }
+            // Changes inside the span, and those within two words of it, go in with it.
+            var inside: [Int] = []
+            while true {
+                let first = words.lastIndex { $0.range.location <= lo } ?? 0, last = words.firstIndex { NSMaxRange($0.range) >= hi } ?? words.count - 1
+                let from = words[max(0, first - 2)].range.location, to = NSMaxRange(words[min(words.count - 1, last + 2)].range)
+                let near = changes.indices.filter { changes[$0].range.location >= from && NSMaxRange(changes[$0].range) <= to }
+                let nlo = near.map { changes[$0].range.location }.min() ?? lo, nhi = near.map { NSMaxRange(changes[$0].range) }.max() ?? hi
+                inside = near
+                if min(nlo, lo) == lo && max(nhi, hi) == hi { break }
+                lo = min(nlo, lo); hi = max(nhi, hi)
+            }
+            guard inside.allSatisfy({ !gone.contains($0) }) else { continue }
             gone.formUnion(inside)
+            let span = words.filter { $0.range.location >= lo && NSMaxRange($0.range) <= hi }
+            let text = ns.substring(with: NSRange(location: lo, length: hi - lo))
+            guard span.count <= reach, !text.contains(where: \.isNewline), !text.contains("  "), inside.allSatisfy({ changes[$0].range.length > 0 }) else { continue }
             // Each word of the span, or what a change turns it into.
-            guard span.count <= reach, !text.contains(where: \.isNewline), !text.contains("  "),
-                  inside.allSatisfy({ k in !used.contains(k) || k == i || k == j }) else { continue }
             var parts: [String] = []
             for w in span {
                 if let k = inside.first(where: { NSIntersectionRange(changes[$0].range, w.range).length > 0 }) {
@@ -311,27 +343,18 @@ enum ChatRules {
             }
             out.append(.init(range: NSRange(location: lo, length: hi - lo), original: text, replacement: parts.joined(separator: " ")))
         }
-        // The same when the change that puts the word in also swaps another one: "how is it called" → "what it is
-        // called" comes as "how" → "what it" and "it" taken out.
-        for j in changes.indices where moved[j].added.isEmpty && !moved[j].removed.isEmpty && !used.contains(j) {
-            guard let i = changes.indices.first(where: { k in k != j && !used.contains(k) && !moved[k].removed.isEmpty && moved[j].removed.allSatisfy { moved[k].added.contains($0) } }) else { continue }
-            used.insert(i); used.insert(j)
-            let lo = min(changes[i].range.location, changes[j].range.location), hi = max(NSMaxRange(changes[i].range), NSMaxRange(changes[j].range))
-            let span = words.filter { $0.range.location >= lo && NSMaxRange($0.range) <= hi }
-            let inside = changes.indices.filter { changes[$0].range.location >= lo && NSMaxRange(changes[$0].range) <= hi }
-            let text = ns.substring(with: NSRange(location: lo, length: hi - lo))
-            gone.formUnion(inside)
-            guard span.count <= reach, !text.contains(where: \.isNewline), !text.contains("  "), inside.allSatisfy({ k in !used.contains(k) || k == i || k == j }) else { continue }
-            var parts: [String] = []
-            for w in span {
-                if let k = inside.first(where: { NSIntersectionRange(changes[$0].range, w.range).length > 0 }) {
-                    if changes[k].range.location == w.range.location { parts += WordDiff.words(changes[k].replacement).map(\.word) }
-                } else { parts.append(w.word) }
+        return (out + changes.indices.filter { !gone.contains($0) }.map { changes[$0] }).sorted { $0.range.location < $1.range.location }
+    }
+
+    /// A change inside a link or an address is never a correction: the model capitalises a word in a URL as it does
+    /// in the sentence ("…/pla_and_petg" → "…/PLA_and_PETG"), and the link stops working.
+    static func touchesLink(_ c: WordDiff.Change) -> Bool {
+        let link = { (s: String) in
+            s.split(whereSeparator: \.isWhitespace).contains { w in
+                w.contains("://") || w.lowercased().hasPrefix("www.") || (w.contains("@") && w.contains(".")) || (w.contains("/") && w.contains(".") && w.count > 8)
             }
-            out.append(.init(range: NSRange(location: lo, length: hi - lo), original: text, replacement: parts.joined(separator: " ")))
         }
-        guard !gone.isEmpty else { return changes }
-        return (out.enumerated().filter { !gone.contains($0.offset) }.map(\.element)).sorted { $0.range.location < $1.range.location }
+        return c.original != c.replacement && (link(c.original) || link(c.replacement))
     }
 
     // MARK: - Several fixes in one edit

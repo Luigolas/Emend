@@ -511,14 +511,16 @@ enum CorrectPrompt {
         let kept = lcs(a, b)
         let lost = 1 - Double(kept) / Double(max(a.count, b.count, 1))
         if lost > (a.count >= 5 ? 0.45 : 0.67) { return [] }
-        if ChatRules.widerFixes, ChatRules.rewrites(original: original, corrected: corrected, changes: raw) { return [] }
+        // Words the model moved are one change each before anything is judged: half a move is never a fix.
+        let pieces = raw.flatMap { split($0, in: original) }
+        let changes = ChatRules.widerFixes ? ChatRules.joinMoves(pieces, in: original) : pieces
+        if ChatRules.widerFixes, ChatRules.rewrites(original: original, corrected: corrected, changes: changes) { return [] }
 
         var out: [LocalIssue] = []
         let polarity = ChatRules.flipsPolarity(original, corrected)
         let had = Set(a)
         let moved = ChatRules.widerFixes ? ChatRules.movedForms(raw, sentence: had) : []
-        let pieces = raw.flatMap { split($0, in: original) }
-        for c in ChatRules.widerFixes ? ChatRules.joinMoves(pieces, in: original) : pieces {
+        for c in changes where !ChatRules.touchesLink(c) {
             var c = c
             // A removed word leaves a double space behind: take the word next to it into the change.
             if c.replacement.isEmpty {

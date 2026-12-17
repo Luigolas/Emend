@@ -226,6 +226,21 @@ enum SelfTest {
                   && fix("I don't know how is it called here", "I don't know what it is called here") == ["how is it→what it is"]
                   && fix("This is how the screen looks like", "This is what the screen looks like") == ["how→what"],
                   "chat: a moved word is offered as one change, and a move too far to show is not offered in halves")
+            // A moved phrase is one suggestion with the changes next to it, never the removal alone.
+            check(fix("I have saved on the desktop the pdf you want: here", "I have saved the PDF you want in the desktop: here") == ["on the desktop the pdf you want:→the PDF you want in the desktop:"]
+                  && fix("I have saved on the desktop the file you want and it are big", "I have saved the file you want on the desktop and it is big") == ["on the desktop the file you want→the file you want on the desktop", "are→is"],
+                  "chat: a moved phrase is one suggestion, not a word taken out on its own")
+            check(fix("The guide is at https://example.com/guides/pla_and_petg and petg is dry", "The guide is at https://example.com/guides/PLA_and_PETG and PETG is dry") == ["petg→PETG"]
+                  && fix("Write to ana@example.com about petg", "Write to Ana@example.com about PETG") == ["petg→PETG"],
+                  "chat: a change inside a link or an address is not offered")
+            // Underlines in web-based fields: the pieces of text inside the field are placed in the field's text.
+            let webText = "I have opened the page: https://example.com/a\nIn any case, it is a test" as NSString
+            let placed = WebText.place(["I have opened the page: ", "https://example.com/a", "Send", " In any case, it is ", "a", " test"], in: webText)
+            check(placed.count == 6 && placed[0]?.range == NSRange(location: 0, length: 24) && placed[1]?.range == NSRange(location: 24, length: 21)
+                  && placed[2] == nil && placed[3] == WebText.Place(range: NSRange(location: 46, length: 18), skip: 1)
+                  && placed[4]?.range == NSRange(location: 65, length: 1) && placed[5]?.range == NSRange(location: 66, length: 5)
+                  && WebText.place(["zz", "a"], in: "the cat sat" as NSString) == [nil, nil],
+                  "web text: pieces of a field are placed in its text in order, and a label that isn't in it is skipped")
             // "Accept all" as one edit: fixes across plain words are joined, not across a mention, a link or a line.
             let many = "He go their every day, and @ana have a dog.\nShe go too"
             let at = { (w: String, r: String) -> Issue in Issue(range: (many as NSString).range(of: w), kind: .grammar, original: w, replacement: r, explanation: "") }
