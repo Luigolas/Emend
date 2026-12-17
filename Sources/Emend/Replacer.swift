@@ -4,7 +4,8 @@ import ApplicationServices
 /// Swaps text inside another app's field. Tries Accessibility first, then falls back to select + paste.
 @MainActor
 enum Replacer {
-    enum Outcome { case replaced, pasted, failed }
+    /// `unconfirmed`: typed into the field, which never showed it. A caller with more edits to make stops there.
+    enum Outcome { case replaced, pasted, unconfirmed, failed }
 
     /// Replaces `range` (which must still contain `expected`) with `new`.
     static func replace(in el: AXUIElement, range: NSRange, expected: String, with new: String) async -> Outcome {
@@ -20,15 +21,29 @@ enum Replacer {
             if now == target { AX.setSelectedRange(el, caret); return .replaced }
             if now != value { return now == target ? .replaced : .failed }  // changed to something else: don't touch it again
         }
-        return await pasteOverSelection(el, range: range, new: new)
+        return await pasteOverSelection(el, range: range, new: new, over: value)
     }
 
-    private static func pasteOverSelection(_ el: AXUIElement, range: NSRange, new: String) async -> Outcome {
+    /// `value`: the field's text before the edit, when it can be read.
+    private static func pasteOverSelection(_ el: AXUIElement, range: NSRange, new: String, over value: String? = nil) async -> Outcome {
         guard AX.setSelectedRange(el, range) else { return .failed }
         try? await Task.sleep(nanoseconds: 40_000_000)
         guard AX.selectedRange(el) == range else { return .failed }
         await paste(new)
-        return .pasted
+        guard let value else { return .pasted }
+        // The keys reach the app after this returns. Wait until the field shows them, or has changed and settled:
+        // the selection of a following edit ("Accept all") would otherwise overtake them and take the typed text.
+        let target = (value as NSString).replacingCharacters(in: range, with: new)
+        var last = value, still = 0
+        for _ in 0..<40 {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            guard let now = AX.value(el) else { return .pasted }
+            if now == target { return .pasted }
+            still = now == last ? still + 1 : 0
+            if now != value, still >= 2 { return .pasted }
+            last = now
+        }
+        return .unconfirmed
     }
 
     /// Puts `text` into the focused app. Short single-line text is typed as key presses, so the clipboard is never

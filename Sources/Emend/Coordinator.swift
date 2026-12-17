@@ -433,16 +433,43 @@ final class Coordinator: ObservableObject {
         card.hide()
         let anchor = card.anchor
         let fixes = list.sorted { $0.range.location > $1.range.location }
+        let before = checker.text
         Task {
-            var applied: [Issue] = []
-            for f in fixes where await Replacer.replace(in: el, range: f.range, expected: f.original, with: f.replacement) != .failed {
-                applied.append(f)
-                Stats.shared.fixed(f)
-            }
-            checker.didAccept(applied)
-            if !applied.isEmpty { offerUndo(applied, in: el, near: anchor) }
+            let applied = await applyInOrder(fixes, in: el)
+            checker.didAccept(applied.fixes, in: before)
+            if !applied.edits.isEmpty { offerUndo(applied.edits, fixed: applied.fixes.count, in: el, near: anchor) }
             refreshNow()
         }
+    }
+
+    /// Applies `fixes`, last to first so earlier ranges stay valid, and logs how it went: counts only. Fixes close
+    /// together go in as one edit (`ChatRules.joined`), so the text changes at once. Returns the fixes that were
+    /// applied and the edits that put them there (for Undo).
+    private func applyInOrder(_ fixes: [Issue], in el: AXUIElement) async -> (fixes: [Issue], edits: [Issue]) {
+        var applied: [Issue] = [], edits: [Issue] = [], how: [Replacer.Outcome: Int] = [:]
+        let began = Date()
+        let groups = ChatRules.joined(fixes, in: AX.value(el) ?? checker.text)
+        groups: for g in groups.reversed() {
+            var outcome = await Replacer.replace(in: el, range: g.edit.range, expected: g.edit.original, with: g.edit.replacement)
+            if outcome != .failed {
+                how[outcome, default: 0] += 1
+                applied += g.parts; edits.append(g.edit)
+            } else {
+                // The joined edit didn't go in: the fixes one by one.
+                for f in g.parts.reversed() {
+                    outcome = await Replacer.replace(in: el, range: f.range, expected: f.original, with: f.replacement)
+                    how[outcome, default: 0] += 1
+                    if outcome != .failed { applied.append(f); edits.append(f) }
+                    if outcome == .unconfirmed { break groups }
+                }
+            }
+            // Typed, but the field never showed it: another edit now would land in the wrong place.
+            if outcome == .unconfirmed { break }
+        }
+        applied.forEach { Stats.shared.fixed($0) }
+        Log.write("accept: \(fixes.count) fixes in \(groups.count) edits → \(how[.replaced] ?? 0) set, \(how[.pasted] ?? 0) typed, \(how[.unconfirmed] ?? 0) typed unseen, "
+                  + "\(how[.failed] ?? 0) failed, \(Int(Date().timeIntervalSince(began) * 1000)) ms", key: "accept")
+        return (applied, edits)
     }
 
     private func prepareCard() {
@@ -457,15 +484,18 @@ final class Coordinator: ObservableObject {
         guard let el = element else { return }
         card.hide()
         let anchor = card.anchor
+        let before = checker.text
         Task {
+            let began = Date()
             let outcome = await Replacer.replace(in: el, range: issue.range, expected: issue.original, with: issue.replacement)
+            Log.write("accept: 1 fix → \(outcome), \(Int(Date().timeIntervalSince(began) * 1000)) ms", key: "accept")
             if outcome == .failed {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(issue.replacement, forType: .string)
                 Toast.shared.show("Couldn't edit this field. Suggestion copied, paste with ⌘V.", near: anchor)
             } else {
                 Stats.shared.fixed(issue)
-                checker.didAccept([issue])
+                checker.didAccept([issue], in: before)
                 offerUndo([issue], in: el, near: anchor)
             }
             refreshNow()
@@ -478,20 +508,17 @@ final class Coordinator: ObservableObject {
         card.hide()
         let anchor = card.anchor
         let fixes = checker.issues.filter { !$0.kind.isSentenceLevel }.sorted { $0.range.location > $1.range.location }
+        let before = checker.text
         Task {
-            var applied: [Issue] = []
-            for f in fixes where await Replacer.replace(in: el, range: f.range, expected: f.original, with: f.replacement) != .failed {
-                applied.append(f)
-                Stats.shared.fixed(f)
-            }
-            checker.didAccept(applied)
-            if !applied.isEmpty { offerUndo(applied, in: el, near: anchor) }
+            let applied = await applyInOrder(fixes, in: el)
+            checker.didAccept(applied.fixes, in: before)
+            if !applied.edits.isEmpty { offerUndo(applied.edits, fixed: applied.fixes.count, in: el, near: anchor) }
             refreshNow()
         }
     }
 
     /// Shows "Fixed · Undo". `applied` are the issues as they were before replacing.
-    private func offerUndo(_ applied: [Issue], in el: AXUIElement, near anchor: CGRect) {
+    private func offerUndo(_ applied: [Issue], fixed: Int? = nil, in el: AXUIElement, near anchor: CGRect) {
         // Where each replacement now sits: shift by the size change of fixes before it.
         var delta = 0
         var placed: [(range: NSRange, now: String, before: String)] = []
@@ -500,7 +527,7 @@ final class Coordinator: ObservableObject {
             placed.append((NSRange(location: f.range.location + delta, length: len), f.replacement, f.original))
             delta += len - f.range.length
         }
-        let message = applied.count == 1 ? "Fixed" : "Fixed \(applied.count) mistakes"
+        let message = (fixed ?? applied.count) == 1 ? "Fixed" : "Fixed \(fixed ?? applied.count) mistakes"
         Toast.shared.show(message, near: anchor, action: ("Undo", { [weak self] in
             Task {
                 for p in placed.reversed() {

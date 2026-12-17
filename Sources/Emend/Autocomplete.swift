@@ -765,14 +765,13 @@ final class Autocomplete {
     func accept(all: Bool) {
         guard let el = element, let s = suggestion else { return }
         if let fix = correction {
-            // Swap the misspelled word, then put the cursor back after the space.
-            let caret = (prefix as NSString).length + (fix.fix as NSString).length - fix.range.length
+            // Swap the misspelled word together with what was typed after it (the space), so the cursor ends up
+            // where it was without being moved afterwards: a letter typed meanwhile would land before the space.
+            let typed = prefix as NSString
+            let tail = NSMaxRange(fix.range) <= typed.length ? typed.substring(from: NSMaxRange(fix.range)) : ""
+            let range = NSRange(location: fix.range.location, length: fix.range.length + (tail as NSString).length)
             dismiss()
-            Task {
-                if await Replacer.replace(in: el, range: fix.range, expected: fix.wrong, with: fix.fix) != .failed {
-                    AX.setSelectedRange(el, NSRange(location: caret, length: 0))
-                }
-            }
+            Task { _ = await Replacer.replace(in: el, range: range, expected: fix.wrong + tail, with: fix.fix + tail) }
             return
         }
         let text = all ? s : Self.firstWord(of: s)
