@@ -148,6 +148,7 @@ struct GeneralPane: View {
                 }
                 if !trusted { PermissionHelp().frame(maxWidth: .infinity, alignment: .leading) }
             }
+            if AppUpdater.hasFeed {
             Section("Updates") {
                 LabeledContent {
                     Button("Check for Updates…") { updater.checkForUpdates() }.disabled(!updater.canCheck)
@@ -164,6 +165,7 @@ struct GeneralPane: View {
                     Text("Once a day. Emend asks before installing anything.")
                 }
             }
+            }
             Section {
                 LabeledContent {
                     HStack {
@@ -177,7 +179,7 @@ struct GeneralPane: View {
             } header: { Text("Backup") }
             Section("About") {
                 LabeledContent("Version", value: Self.version)
-                LabeledContent("Source and releases") {
+                LabeledContent(AppUpdater.hasFeed ? "Source and releases" : "A personal fork of") {
                     Link("github.com/jaiedsabid/Emend", destination: URL(string: "https://github.com/jaiedsabid/Emend")!)
                 }
             }

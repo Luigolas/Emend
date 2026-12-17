@@ -23,10 +23,14 @@ final class AppUpdater: ObservableObject {
     }
     @Published private(set) var lastChecked: Date?
 
+    /// False when the build names no update feed, which is how this fork is built (see build.sh): Sparkle never starts,
+    /// so the released Emend can't be installed over it, and Settings leaves out the Updates section.
+    static let hasFeed = (Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String)?.isEmpty == false
+
     private init() {
         // Sparkle only works inside a real app bundle. From a bare binary (a development build, the self-test or the snapshot
         // tool) it would show an "updater failed to start" alert, so it stays off there.
-        let inBundle = Bundle.main.bundleURL.pathExtension == "app"
+        let inBundle = Self.hasFeed && Bundle.main.bundleURL.pathExtension == "app"
             && !CommandLine.arguments.contains(where: { $0.hasPrefix("--") })
         controller = SPUStandardUpdaterController(startingUpdater: inBundle, updaterDelegate: nil, userDriverDelegate: nil)
         checksAutomatically = controller.updater.automaticallyChecksForUpdates

@@ -6,6 +6,19 @@ scripts/fetch_llama.sh
 swift build -c release
 VERSION="${EMEND_VERSION:-$(tr -d ' \n' < VERSION 2>/dev/null || echo 0.0.0)}"
 BUILD="${EMEND_BUILD:-1}"
+# This fork's own identity, so macOS keeps its settings and Accessibility permission apart from the released Emend's
+# (app.inkwell.mac). Keep it the same as AppIdentity.fallbackID.
+BUNDLE_ID="${EMEND_BUNDLE_ID:-io.github.luigolas.emend}"
+# Updates are off unless a feed is named (EMEND_FEED_URL and EMEND_FEED_KEY, the feed's public EdDSA key). With
+# upstream's feed, Sparkle would offer to install the released Emend over this build.
+SPARKLE_KEYS=""
+if [ -n "${EMEND_FEED_URL:-}" ]; then
+  SPARKLE_KEYS="<key>SUFeedURL</key><string>$EMEND_FEED_URL</string>
+<key>SUPublicEDKey</key><string>${EMEND_FEED_KEY:?set EMEND_FEED_KEY to the public key of the update feed}</string>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUAllowsAutomaticUpdates</key><false/>
+<key>SUScheduledCheckInterval</key><integer>86400</integer>"
+fi
 APP=dist/Emend.app
 rm -rf dist && mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp .build/release/Emend $APP/Contents/MacOS/Emend
@@ -23,7 +36,7 @@ cat > $APP/Contents/Info.plist <<PL
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>Emend</string>
 <key>CFBundleDisplayName</key><string>Emend</string>
-<key>CFBundleIdentifier</key><string>app.inkwell.mac</string>
+<key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
 <key>CFBundleExecutable</key><string>Emend</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -36,11 +49,7 @@ cat > $APP/Contents/Info.plist <<PL
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 Jaied Al Sabid. MIT License.</string>
-<key>SUFeedURL</key><string>https://github.com/jaiedsabid/Emend/releases/latest/download/appcast.xml</string>
-<key>SUPublicEDKey</key><string>5Y3IRyxg6tWBWf7juKrrMHcM2Arxkxceb8KqhhKMWk4=</string>
-<key>SUEnableAutomaticChecks</key><true/>
-<key>SUAllowsAutomaticUpdates</key><false/>
-<key>SUScheduledCheckInterval</key><integer>86400</integer>
+$SPARKLE_KEYS
 </dict></plist>
 PL
 cp Resources/AppIcon.icns Resources/MenuIcon.png Resources/MenuIcon@2x.png Resources/MenuIcon@3x.png $APP/Contents/Resources/

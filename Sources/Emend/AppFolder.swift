@@ -6,21 +6,14 @@ import Foundation
 /// across, so nothing is downloaded or lost twice. The bundle identifier and Keychain items kept their old names on
 /// purpose: changing them would drop the user's settings, keys and Accessibility permission.
 enum AppFolder {
+    /// This fork: a folder named after its bundle identifier, apart from the released Emend's
+    /// (~/Library/Application Support/Emend), which it never moves or writes to.
     static let support: URL = {
         let fm = FileManager.default
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let new = base.appendingPathComponent("Emend", isDirectory: true)
-        let old = base.appendingPathComponent("Inkwell", isDirectory: true)
-        if !fm.fileExists(atPath: new.path), fm.fileExists(atPath: old.path) {
-            // Only the app itself, started normally, moves the folder. A test run (a build-folder binary, or the app
-            // with a flag such as --snapshot) reads the old one in place, so it can't pull the models out from under
-            // an installed copy that is still running.
-            guard normalLaunch, (try? fm.moveItem(at: old, to: new)) != nil else { return old }
-            let logs = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs")
-            try? fm.removeItem(at: logs.appendingPathComponent("Inkwell.log"))
-        }
-        try? fm.createDirectory(at: new, withIntermediateDirectories: true)
-        return new
+        let dir = base.appendingPathComponent(AppIdentity.bundleID, isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
     }()
 
     private static let normalLaunch = Bundle.main.bundleIdentifier != nil && !CommandLine.arguments.dropFirst().contains { $0.hasPrefix("--") }

@@ -529,8 +529,7 @@ extension AppSettings {
 
     /// Every setting as a property list. API keys aren't in it: they stay in the Keychain.
     static func exportData() -> Data? {
-        guard let id = Bundle.main.bundleIdentifier ?? Optional("app.inkwell.mac"),
-              let all = UserDefaults.standard.persistentDomain(forName: id) else { return nil }
+        guard let all = UserDefaults.standard.persistentDomain(forName: AppIdentity.bundleID) else { return nil }
         let portable = all.filter { isPortable($0.key) }
         return try? PropertyListSerialization.data(fromPropertyList: ["inkwellSettings": 1, "values": portable], format: .xml, options: 0)
     }

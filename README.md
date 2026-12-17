@@ -1,3 +1,5 @@
+> **A personal fork** of [jaiedsabid/Emend](https://github.com/jaiedsabid/Emend). Builds from this repository have their own identity and don't update themselves; see [docs/development.md](docs/development.md#this-fork). The rest of this page describes the original app, and its download links point there.
+
 <p align="center">
   <img src="images/banner.png" alt="Emend: grammar fixes, rewrites and next-word suggestions in every Mac app" width="100%">
 </p>

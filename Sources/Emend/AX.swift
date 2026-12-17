@@ -21,7 +21,7 @@ enum AX {
     static func resetPermission() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        p.arguments = ["reset", "Accessibility", Bundle.main.bundleIdentifier ?? "app.inkwell.mac"]
+        p.arguments = ["reset", "Accessibility", AppIdentity.bundleID]
         try? p.run()
         p.waitUntilExit()
         requestTrust()
