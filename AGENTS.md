@@ -35,6 +35,11 @@ Details are in the "This fork" section of `docs/development.md`. In short:
 - Updates are off. Don't put a Sparkle feed back into `build.sh`: with upstream's feed the released app would install over this one.
 - `scripts/release.sh`, `scripts/appcast.py`, `scripts/deploy_site.sh`, `site/` and `brand/` are upstream's release and website machinery. They aren't used here; leave them alone unless asked.
 
-## Staying mergeable with upstream
+## Where this fork is going
 
-Upstream is active, and its changes are brought in with `git fetch upstream && git merge upstream/main`. Prefer new files and small, local edits over reformatting or moving upstream's code, so those merges stay easy.
+This is the owner's own tool, shaped for how they write: short chat messages, in English and Spanish, by a Spanish speaker. Grammarly Desktop is the reference for how it should feel: hover a marked phrase, see the small change, one click to accept.
+
+- **Change what needs changing.** Upstream's code can be rewritten, renamed or removed when that serves the owner. Being easy to merge with upstream is no longer a goal that limits a change. Upstream can still be merged (`git fetch upstream && git merge upstream/main`), and a conflict there is an accepted cost. Don't reformat or move code for no reason, though: that is churn here as anywhere.
+- **Red is for real mistakes, blue is for better wording.** The grammar pass stays strict (see the rule above). The blue suggestions are meant to make a sentence sound more natural and native without changing what it says, in small steps and not as whole-sentence rewrites; the Clarity kind is to be reworked into that.
+- **Cost stays visible.** Every paid request is counted in `Spend.swift` and shown in the menu bar. A new client, or a new kind of request, must report its usage through `Spend.record`. The yardstick is the price of a Grammarly subscription: a change that raises the monthly cost needs to say by how much.
+- **The owner's own sentences are private.** They live in `local/`, which git ignores; the fork on GitHub is public. Tests and commit messages use invented sentences.
