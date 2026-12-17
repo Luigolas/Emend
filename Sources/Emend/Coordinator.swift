@@ -258,9 +258,16 @@ final class Coordinator: ObservableObject {
         var needsConfirm = false
         var keys = Set<String>()
         var ordinal: [String: Int] = [:]
+        var direct = false  // the field itself said where a word is
         for issue in issues {
             var rects: [CGRect] = []
-            for r in self.rects(el, issue.range) {
+            var found = self.rects(el, issue.range)
+            // A web-based field (Chrome, and Electron apps such as Claude or Slack) doesn't say where a range is,
+            // or answers with a place outside the field: ask the text inside it.
+            if !direct, !found.contains(where: { r in fieldFrame.map { $0.insetBy(dx: -2, dy: -2).intersects(r) } ?? true }) {
+                found = WebText.rects(el, issue.range, text: lastValue)
+            } else { direct = true }
+            for r in found {
                 var rect = r
                 if let f = fieldFrame {
                     // Hide marks scrolled out of the field.
