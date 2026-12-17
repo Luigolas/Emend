@@ -367,7 +367,13 @@ final class Coordinator: ObservableObject {
             return
         }
         if overlay.badgeHit(p), let b = overlay.badge {
-            if !card.isVisible { prepareCard(); SynonymController.shared.hide(byUser: true); card.show(checker.issues, anchor: b.rect) }
+            if !card.isVisible {
+                prepareCard()
+                SynonymController.shared.hide(byUser: true)
+                // The badge's card lists the whole field's fixes, so it has no one sentence to show them in.
+                card.model.sentence = nil
+                card.show(checker.issues, anchor: b.rect)
+            }
             card.cancelHide()
             return
         }

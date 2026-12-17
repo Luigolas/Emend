@@ -339,7 +339,10 @@ enum SuggestionText {
     static func make(_ issue: Issue, sentence: Sentence?, all: [Issue]) -> AttributedString {
         guard let sentence, !issue.kind.isSentenceLevel else { return make(issue) }
         let ns = sentence.text as NSString
-        let fixes = all.filter { !$0.kind.isSentenceLevel && $0.range.location >= sentence.range.location && NSMaxRange($0.range) <= NSMaxRange(sentence.range) }
+        // A fix belongs to the sentence only if the sentence really has the fix's words at that place. A sentence left
+        // over from another card or another text must not be shown with these fixes spliced into it.
+        let fixes = all.filter { !$0.kind.isSentenceLevel && $0.range.location >= sentence.range.location && NSMaxRange($0.range) <= NSMaxRange(sentence.range)
+                                 && ns.substring(with: NSRange(location: $0.range.location - sentence.range.location, length: $0.range.length)) == $0.original }
             .sorted { $0.range.location < $1.range.location }
         guard fixes.contains(where: { $0.id == issue.id }) else { return make(issue) }
         var out = AttributedString()
