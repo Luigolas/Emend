@@ -58,6 +58,7 @@ enum ChatRules {
         "lend lends lent lending borrow borrows borrowed borrowing", "win wins won winning earn earns earned earning",
         "remember remembers remembered remembering remind reminds reminded reminding",
         "teach teaches taught teaching learn learns learned learnt learning",
+        "how what",   // "this is how it looks like", "how is it called"
     ].map { Set($0.split(separator: " ").map(String.init)) }
 
     /// A second look at a change `CorrectPrompt.kind` refused. Nil: still not a correction.
@@ -264,6 +265,73 @@ enum ChatRules {
             f.replacement = c.uppercased() + f.replacement.dropFirst()
             return f
         }
+    }
+
+    // MARK: - A moved word
+
+    /// A word the model moved comes out of the diff as two changes, added in one place and taken out in another
+    /// ("that was my goal really" → "that was really my goal"). They are joined into one change over the words in
+    /// between, so that it is one suggestion and can't be half applied. A move across more than `reach` words, or
+    /// across a line, is dropped whole: accepting one half alone would repeat the word or lose it.
+    static func joinMoves(_ changes: [WordDiff.Change], in original: String, reach: Int = 8) -> [WordDiff.Change] {
+        guard changes.count >= 2 else { return changes }
+        let core = { (w: String) in w.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+        let bag = { (s: String) in WordDiff.words(s).map { core($0.word) }.filter { !$0.isEmpty } }
+        // What each change adds and takes out, as words.
+        let moved = changes.map { c -> (added: [String], removed: [String]) in
+            var from = bag(c.original), added: [String] = []
+            for w in bag(c.replacement) { if let i = from.firstIndex(of: w) { from.remove(at: i) } else { added.append(w) } }
+            return (added, from)
+        }
+        var out = changes, gone = Set<Int>(), used = Set<Int>()
+        let words = WordDiff.words(original), ns = original as NSString
+        // The other end of a move takes out the same words, and at most small words besides ("the document of
+        // Google Docs" → "the Google Docs document" loses its "of").
+        let takesOut = { (j: Int, added: [String]) -> Bool in
+            var rest = moved[j].removed
+            for w in added { guard let k = rest.firstIndex(of: w) else { return false }; rest.remove(at: k) }
+            return rest.allSatisfy { CorrectPrompt.functionWords.contains($0) }
+        }
+        for i in changes.indices where (1...3).contains(moved[i].added.count) && moved[i].removed.isEmpty && !used.contains(i) {
+            guard let j = changes.indices.first(where: { $0 != i && !used.contains($0) && moved[$0].added.isEmpty && takesOut($0, moved[i].added) }) else { continue }
+            used.insert(i); used.insert(j)
+            let lo = min(changes[i].range.location, changes[j].range.location), hi = max(NSMaxRange(changes[i].range), NSMaxRange(changes[j].range))
+            let span = words.filter { $0.range.location >= lo && NSMaxRange($0.range) <= hi }
+            let inside = changes.indices.filter { changes[$0].range.location >= lo && NSMaxRange(changes[$0].range) <= hi }
+            let text = ns.substring(with: NSRange(location: lo, length: hi - lo))
+            gone.formUnion(inside)
+            // Each word of the span, or what a change turns it into.
+            guard span.count <= reach, !text.contains(where: \.isNewline), !text.contains("  "),
+                  inside.allSatisfy({ k in !used.contains(k) || k == i || k == j }) else { continue }
+            var parts: [String] = []
+            for w in span {
+                if let k = inside.first(where: { NSIntersectionRange(changes[$0].range, w.range).length > 0 }) {
+                    if changes[k].range.location == w.range.location { parts += WordDiff.words(changes[k].replacement).map(\.word) }
+                } else { parts.append(w.word) }
+            }
+            out.append(.init(range: NSRange(location: lo, length: hi - lo), original: text, replacement: parts.joined(separator: " ")))
+        }
+        // The same when the change that puts the word in also swaps another one: "how is it called" → "what it is
+        // called" comes as "how" → "what it" and "it" taken out.
+        for j in changes.indices where moved[j].added.isEmpty && !moved[j].removed.isEmpty && !used.contains(j) {
+            guard let i = changes.indices.first(where: { k in k != j && !used.contains(k) && !moved[k].removed.isEmpty && moved[j].removed.allSatisfy { moved[k].added.contains($0) } }) else { continue }
+            used.insert(i); used.insert(j)
+            let lo = min(changes[i].range.location, changes[j].range.location), hi = max(NSMaxRange(changes[i].range), NSMaxRange(changes[j].range))
+            let span = words.filter { $0.range.location >= lo && NSMaxRange($0.range) <= hi }
+            let inside = changes.indices.filter { changes[$0].range.location >= lo && NSMaxRange(changes[$0].range) <= hi }
+            let text = ns.substring(with: NSRange(location: lo, length: hi - lo))
+            gone.formUnion(inside)
+            guard span.count <= reach, !text.contains(where: \.isNewline), !text.contains("  "), inside.allSatisfy({ k in !used.contains(k) || k == i || k == j }) else { continue }
+            var parts: [String] = []
+            for w in span {
+                if let k = inside.first(where: { NSIntersectionRange(changes[$0].range, w.range).length > 0 }) {
+                    if changes[k].range.location == w.range.location { parts += WordDiff.words(changes[k].replacement).map(\.word) }
+                } else { parts.append(w.word) }
+            }
+            out.append(.init(range: NSRange(location: lo, length: hi - lo), original: text, replacement: parts.joined(separator: " ")))
+        }
+        guard !gone.isEmpty else { return changes }
+        return (out.enumerated().filter { !gone.contains($0.offset) }.map(\.element)).sorted { $0.range.location < $1.range.location }
     }
 
     // MARK: - Several fixes in one edit

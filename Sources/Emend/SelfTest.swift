@@ -217,6 +217,15 @@ enum SelfTest {
             }
             check(ChatRules.unanswered("{\"sentences\":[{\"id\":1,\"text\":\"\"},{\"id\":2,\"text\":\"Fine.\"}]}", sentences: [1: "It is fine.", 2: "Fine.", 3: "Ok then."]) == [1, 3]
                   && ChatRules.unanswered("not json", sentences: [1: "It is fine."]).isEmpty, "chat: a sentence the model returned empty or left out counts as unanswered")
+            // A moved word is one suggestion, not an addition here and a removal there.
+            check(fix("It never worked for me, so that was my plan really in this case", "It never worked for me, so that was really my plan in this case") == ["was my plan really→was really my plan"]
+                  && fix("That was a detail only, to be honest", "That was only a detail, to be honest") == ["was a detail only,→was only a detail,"]
+                  && fix("I like very much this printer and it are fast", "I like this printer very much and it is fast") == ["like very much this printer→like this printer very much", "are→is"]
+                  && fix("Only I want to print the first layer of the second plate of the big model today", "I want to print the first layer of the second plate of the big model today only").isEmpty
+                  && fix("He go their every day", "He goes there every day") == ["go→goes", "their→there"]
+                  && fix("I don't know how is it called here", "I don't know what it is called here") == ["how is it→what it is"]
+                  && fix("This is how the screen looks like", "This is what the screen looks like") == ["how→what"],
+                  "chat: a moved word is offered as one change, and a move too far to show is not offered in halves")
             // "Accept all" as one edit: fixes across plain words are joined, not across a mention, a link or a line.
             let many = "He go their every day, and @ana have a dog.\nShe go too"
             let at = { (w: String, r: String) -> Issue in Issue(range: (many as NSString).range(of: w), kind: .grammar, original: w, replacement: r, explanation: "") }

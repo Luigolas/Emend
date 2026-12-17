@@ -409,6 +409,7 @@ enum CorrectPrompt {
         let prefs = preferences.trimmingCharacters(in: .whitespacesAndNewlines)
         let hint = firstLanguage.map { " The writer's first language is \($0): look for the mistakes its speakers typically make in \(languageName)." } ?? ""
         let carried = firstLanguage.map { "\n- A phrase carried over word for word from \($0) is a mistake: give it the usual wording and change only those words."
+            + "\n- So is \($0) word order or article use where \(languageName) has another: put the word where a native speaker puts it (an adverb such as only, really, also, always or already goes before what it is about: \"it is a detail only\" → \"it is only a detail\"), or add or drop the article, and keep every other word as it is. A sentence that already reads like a native speaker's stays as it is."
             + "\n- A \($0) word the writer uses on purpose, as the name of something, stays as it is, with or without quotation marks: don't translate it and don't turn it into a similar \(languageName) word. A \(languageName) word spelled the \($0) way is still a spelling mistake." } ?? ""
         let learner = firstLanguage != nil && languageName.hasPrefix("English")
         return """
@@ -424,8 +425,8 @@ enum CorrectPrompt {
         - Return every sentence, with the same id, as JSON.
 
         Example
-        Input: {"sentences":[{"id":1,"text":"I has a apple and it are red."},{"id":2,"text":"John died."},{"id":3,"text":"Their going to the store tomorow"},{"id":4,"text":"She has been passed away last year."}\(learner ? ",{\"id\":5,\"text\":\"I did a mistake in the report and now is late.\"}" : "")]}
-        Output: {"sentences":[{"id":1,"text":"I have an apple and it is red."},{"id":2,"text":"John died."},{"id":3,"text":"They're going to the store tomorrow"},{"id":4,"text":"She passed away last year."}\(learner ? ",{\"id\":5,\"text\":\"I made a mistake in the report and now it is late.\"}" : "")]}
+        Input: {"sentences":[{"id":1,"text":"I has a apple and it are red."},{"id":2,"text":"John died."},{"id":3,"text":"Their going to the store tomorow"},{"id":4,"text":"She has been passed away last year."}\(learner ? ",{\"id\":5,\"text\":\"I did a mistake in the report and now is late.\"},{\"id\":6,\"text\":\"That was a detail only, so I used the settings of the printer as starting point.\"},{\"id\":7,\"text\":\"I only wanted a quick look, to be honest.\"}" : "")]}
+        Output: {"sentences":[{"id":1,"text":"I have an apple and it is red."},{"id":2,"text":"John died."},{"id":3,"text":"They're going to the store tomorrow"},{"id":4,"text":"She passed away last year."}\(learner ? ",{\"id\":5,\"text\":\"I made a mistake in the report and now it is late.\"},{\"id\":6,\"text\":\"That was only a detail, so I used the printer settings as a starting point.\"},{\"id\":7,\"text\":\"I only wanted a quick look, to be honest.\"}" : "")]}
         """
     }
 
@@ -516,7 +517,8 @@ enum CorrectPrompt {
         let polarity = ChatRules.flipsPolarity(original, corrected)
         let had = Set(a)
         let moved = ChatRules.widerFixes ? ChatRules.movedForms(raw, sentence: had) : []
-        for c in raw.flatMap({ split($0, in: original) }) {
+        let pieces = raw.flatMap { split($0, in: original) }
+        for c in ChatRules.widerFixes ? ChatRules.joinMoves(pieces, in: original) : pieces {
             var c = c
             // A removed word leaves a double space behind: take the word next to it into the change.
             if c.replacement.isEmpty {
