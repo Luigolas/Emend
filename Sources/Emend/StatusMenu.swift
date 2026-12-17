@@ -25,6 +25,11 @@ final class StatusMenu: NSObject {
             .sink { [weak self] in DispatchQueue.main.async { self?.updateIcon() } }
             .store(in: &bag)
 
+        // This month's AI cost next to the icon.
+        Publishers.Merge(Spend.shared.$book.map { _ in () }, s.$showSpendInMenuBar.map { _ in () })
+            .sink { [weak self] in DispatchQueue.main.async { self?.updateCost() } }
+            .store(in: &bag)
+
         let host = NSHostingView(rootView: MenuRoot { [weak self] size in self?.resize(to: size) })
         panel.contentView = host
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -44,6 +49,15 @@ final class StatusMenu: NSObject {
         item?.button?.appearsDisabled = !active
     }
 
+    private func updateCost() {
+        guard let button = item?.button else { return }
+        let month = Spend.shared.book.summary().month
+        let text = AppSettings.shared.showSpendInMenuBar && month.requests > 0 ? " " + Spend.money(month.cost) : ""
+        guard button.title != text else { return }
+        button.imagePosition = text.isEmpty ? .imageOnly : .imageLeading
+        button.attributedTitle = NSAttributedString(string: text, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)])
+    }
+
     var isOpen: Bool { panel.isVisible }
 
     @objc private func toggle() { isOpen ? close() : open() }
@@ -58,6 +72,7 @@ final class StatusMenu: NSObject {
         var x = b.maxX - size.width + 8
         x = min(max(x, vis.minX + 8), vis.maxX - size.width - 8)
         panel.setFrame(CGRect(x: x, y: b.minY - 6 - size.height, width: size.width, height: size.height), display: true)
+        Spend.shared.reload()
         panel.alphaValue = 1
         // Key (for Esc and menus) without activating Emend, so the app you were typing in keeps focus.
         panel.makeKeyAndOrderFront(nil)

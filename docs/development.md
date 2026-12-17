@@ -12,7 +12,7 @@ This is a personal fork of [jaiedsabid/Emend](https://github.com/jaiedsabid/Emen
 - **No updates.** `build.sh` leaves the Sparkle feed out of `Info.plist` unless `EMEND_FEED_URL` and `EMEND_FEED_KEY` are set, so Sparkle never starts and Settings has no Updates section. With upstream's feed, Sparkle would offer to install the released Emend over this build.
 - **A signing identity made on this Mac** with `scripts/signing_identity.sh create`. It keeps the upstream name, "Inkwell Signing", so the scripts are unchanged, but it is a different certificate from the one upstream's releases are signed with.
 
-To bring in upstream's changes: `git fetch upstream && git merge upstream/main`. The fork's edits are kept small and in few places (`build.sh`, `AppIdentity.swift`, `AppFolder.swift`, `AppUpdater.swift`) to keep that merge easy.
+To bring in upstream's changes: `git fetch upstream && git merge upstream/main`. The fork is free to change upstream's code where its owner needs it, so expect conflicts in the files it has reworked (`Checker.swift`, `Coordinator.swift`, the menu bar) and resolve them in the fork's favour.
 
 ## Requirements
 
@@ -56,6 +56,7 @@ The same binary has a few development modes. Run them from `.build/debug/Emend` 
 | `--evaltest MODEL_ID` | Scores the grammar pipeline on 60 sentences with mistakes and 30 correct ones (`EvalSet.swift`), then next-word suggestions on 26 cases. Use `configured` for the engine set in Settings. Run it after any change to a prompt or a safety check; it exits non-zero under 85% fixed, 95% kept or 80% right. Add `--first-language Spanish` to score the prompt as it is sent when the writer's main language is another one. |
 | `--realtest MODEL_ID` | Runs the owner's own sentences (kept out of the repository, in `local/real-sentences.json`), each with the text Grammarly turned it into, through the live `Checker` with the saved settings, one message per request. For each it prints four results: `old` (the filter without `ChatRules.widerFixes`), `filter` (the same reply, wider filter), `new` (what the app shows now, with the first-language prompt) and `style` (the Clarity or tone rewrite accepted too). Use `configured` for the engine set in Settings. `--realtest replay FILE` scores the replies saved in an earlier run's output again without asking a model: use it to see what a filter change does. `--realtest configured --file PATH` runs the sentences in a file instead (one per line, `text => what it should become`, or the text alone when it must stay as it is). |
 | `--aitest` | Runs a check and a rewrite against the AI engine set up in Settings. Cloud engines use your key and cost a little. |
+| `EMEND_SPEND_FILE=FILE … --spendtest URL` | Sends one request to an OpenAI-compatible server at URL (a local stand-in is enough) and prints what the cost tracker counted for it. Needs no key and pays nothing. `EMEND_SPEND_FILE` keeps the run out of the real `spend.json`. |
 | `--models PROVIDER` | Lists the models a provider offers with your key (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`). |
 
 To try another model or engine for one run without touching the saved settings, pass the setting as an argument. Settings are stored as JSON inside data values, so the value is the hex of the JSON in angle brackets: `-engine '<226f6e44657669636522>'` is `"onDevice"`. A plain string is ignored without an error.
@@ -64,7 +65,7 @@ To try another model or engine for one run without touching the saved settings, 
 
 - **Diagnostic log:** `~/Library/Logs/Emend.log`. It records the app in front, the field type, issue counts and underline positions. It must never contain the user's text.
 - **Settings:** `defaults read io.github.luigolas.emend`. Values are JSON-encoded, so string values appear as hex bytes.
-- **Data:** `~/Library/Application Support/io.github.luigolas.emend`, holding `Models/` (downloaded GGUF files) and `stats.json`.
+- **Data:** `~/Library/Application Support/io.github.luigolas.emend`, holding `Models/` (downloaded GGUF files), `stats.json` and `spend.json` (what the cloud model cost per day and kind of request; amounts and counts only).
 - **API keys:** login Keychain, service `app.inkwell.mac.apikey`, one item per provider (shared with the released app).
 
 ## How the code fits together
@@ -83,6 +84,7 @@ All sources are in `Sources/Emend`.
 | `RealSet.swift` | `--realtest`: runs the owner's sentences (read from `local/real-sentences.json`, which is not committed) through the live checker and compares with Grammarly's answers. |
 | `ChatRules.swift` | Rules for chat writing, checked against Grammarly. Casual openers ("ok", "nah") keep their small letter. A name the spell checker would cut in two is left to the AI. `widerFixes` lets the grammar pass keep corrections its filter used to drop ("said me" → "told me"), refuses a reply that changes a number, adds a phrase, cuts a name down or swaps a word for its opposite, and gives a fix on a sentence's first word its capital. A short message is placed in one of the writer's two languages (main and second). The grammar prompt is told the writer's first language when the text is in another one. |
 | `WebText.swift` | Where words are on screen in web-based fields (Chrome, and Electron apps such as Claude, Slack, Codex), whose text area doesn't answer for a range itself: asks the pieces of text inside the field, then text markers. Used by `Coordinator.layout()` when the field gives no position, so those apps get underlines and not only the count badge. Logs one `web text:` line per look at a field. |
+| `Spend.swift` | AI cost. Reads the token counts, and with OpenRouter the amount charged, from every reply of a paid service (`Spend.record`, called by the clients in `AIEngine.swift`), keeps daily totals by kind of request in `spend.json`, and shows this month's total next to the menu bar icon, in the panel and in Settings → Writing Stats. Requests made by `--evaltest` and the other test modes are counted as test runs. |
 | `Rules.swift` | Instant offline English rules: doubled words, a/an, confused words, spacing, intro commas, wordy phrases. |
 | `Autocomplete.swift` | Next-word suggestions. With local models it continues the text directly and scores each word by probability; with cloud and Apple models it uses an instruction prompt. Also handles macOS word completions, the Tab, → and Esc key tap, and accepting. |
 | `LlamaEngine.swift` | llama.cpp wrapper: loading models, chat formatting, grammar-constrained JSON, plain continuation with token healing, and reusing the prompt prefix between requests. |

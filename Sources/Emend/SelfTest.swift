@@ -250,6 +250,25 @@ enum SelfTest {
             let dotted = Issue(range: linkAt, kind: .punctuation, original: "x", replacement: (withLink as NSString).substring(with: linkAt) + ".", explanation: "")
             check(!ChatRules.breaksLink(whole, links: [linkAt], in: withLink as NSString) && ChatRules.breaksLink(dotted, links: [linkAt], in: withLink as NSString),
                   "links: a rewrite that keeps the link as it was is still offered")
+            // AI cost: what a reply says it used, added up per day and kind.
+            let routed = Usage.openAI(["usage": ["prompt_tokens": 900, "completion_tokens": 100, "cost": 0.00014]], model: "anthropic/claude-haiku-5.5")
+            let direct = Usage.anthropic(["usage": ["input_tokens": 1_000_000, "output_tokens": 1_000_000]], model: "claude-haiku-5-5")
+            let unknown = Usage.openAI(["usage": ["prompt_tokens": 10, "completion_tokens": 5]], model: "gpt-x")
+            var book = SpendBook()
+            let cal = Calendar(identifier: .gregorian)
+            let noon = cal.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12))!
+            if let routed, let direct, let unknown {
+                book.add(routed, kind: .check, on: "2026-12-20"); book.add(routed, kind: .complete, on: "2026-12-20")
+                book.add(direct, kind: .check, on: "2026-12-17"); book.add(unknown, kind: .test, on: "2026-12-17")
+                book.add(routed, kind: .check, on: "2026-11-30")
+            }
+            let sum = book.summary(now: noon, calendar: cal)
+            check(routed?.cost == 0.00014 && direct?.cost == 0.6 && unknown?.cost == nil && Usage.openAI([:], model: "x") == nil
+                  && abs(sum.today.cost - 0.00028) < 1e-9 && sum.today.requests == 2 && abs(sum.month.cost - 0.60028) < 1e-9 && sum.month.unpriced == 1
+                  && abs(sum.lastMonth.cost - 0.00014) < 1e-9 && sum.allTime.requests == 5 && sum.since == "2026-11-30"
+                  && abs((sum.monthlyRate ?? 0) - 0.60028 / 4 * 30) < 1e-9 && sum.kinds[.check]?.requests == 2 && sum.kinds[.test]?.unpriced == 1
+                  && Spend.money(0) == "$0.00" && Spend.money(0.004) == "$0.004" && Spend.money(0.0001) == "<$0.001" && Spend.money(1.239) == "$1.24",
+                  "cost: replies are added up per day and kind, a request with no price is counted apart, and the monthly rate is over the days counted")
             // Underlines in web-based fields: the pieces of text inside the field are placed in the field's text.
             let webText = "I have opened the page: https://example.com/a\nIn any case, it is a test" as NSString
             let placed = WebText.place(["I have opened the page: ", "https://example.com/a", "Send", " In any case, it is ", "a", " test"], in: webText)

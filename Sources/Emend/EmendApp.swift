@@ -113,6 +113,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if CommandLine.arguments.contains("--aitest") { Task { exit(await SelfTest.aiTest() ? 0 : 1) }; return }
+        if let i = CommandLine.arguments.firstIndex(of: "--spendtest"), i + 1 < CommandLine.arguments.count {
+            let url = CommandLine.arguments[i + 1]
+            Task { exit(await Spend.selfCheck(baseURL: url) ? 0 : 1) }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             Snapshot.run(to: CommandLine.arguments[i + 1]); exit(0)
         }

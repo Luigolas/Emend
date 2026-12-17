@@ -78,6 +78,7 @@ struct MenuContent: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let notice { notice }
                     if settings.collectStats { todayPanel }
+                    SpendPanel()
                     appCard
                     writingCard
                     improveButton.padding(.top, 2)

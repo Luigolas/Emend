@@ -77,6 +77,7 @@ struct AnthropicClient: LLMClient {
             let msg = ((json?["error"] as? [String: Any])?["message"] as? String) ?? ""
             throw AIError.http(status, msg)
         }
+        Spend.record(.anthropic(json, model: model), purpose: purpose)
         if json["stop_reason"] as? String == "refusal" { throw AIError.refused }
         let blocks = json["content"] as? [[String: Any]] ?? []
         let text = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
@@ -133,6 +134,8 @@ struct OpenAIClient: LLMClient {
             let msg = ((err as? [String: Any])?["message"] as? String) ?? (err as? String) ?? ""
             throw AIError.http(status, msg)
         }
+        // A server with no key runs on this Mac (Ollama) and costs nothing.
+        if key != nil { Spend.record(.openAI(json, model: body["model"] as? String ?? ""), purpose: purpose) }
         let choice = (json["choices"] as? [[String: Any]])?.first
         guard let text = (choice?["message"] as? [String: Any])?["content"] as? String, !text.isEmpty else { throw AIError.badResponse }
         return text
@@ -185,6 +188,7 @@ struct GeminiClient: LLMClient {
             let msg = ((json?["error"] as? [String: Any])?["message"] as? String) ?? ""
             throw AIError.http(status, msg)
         }
+        Spend.record(.gemini(json), purpose: purpose)
         let candidate = (json["candidates"] as? [[String: Any]])?.first
         if candidate?["finishReason"] as? String == "SAFETY" { throw AIError.refused }
         let parts = ((candidate?["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []

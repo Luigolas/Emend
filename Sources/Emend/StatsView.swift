@@ -92,6 +92,8 @@ struct StatsPane: View {
                 }
             }
 
+            SpendSection()
+
             HistorySection()
 
             Section {

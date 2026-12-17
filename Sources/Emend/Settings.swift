@@ -238,6 +238,8 @@ final class AppSettings: ObservableObject {
     /// The user's own chat prompts, shown as chips in the chat panel.
     @Published var savedPrompts: [SavedPrompt] { didSet { save("savedPrompts", savedPrompts) } }
     @Published var collectStats: Bool { didSet { save("collectStats", collectStats) } }
+    /// This month's AI cost next to the menu bar icon (Spend.swift).
+    @Published var showSpendInMenuBar: Bool { didSet { save("showSpendInMenuBar", showSpendInMenuBar) } }
     /// Gray next-word suggestions after the cursor.
     @Published var autocomplete: Bool { didSet { save("autocomplete", autocomplete) } }
     /// Longest suggestion, in words (1, 2, 4, 7, 10 or 15).
@@ -365,6 +367,7 @@ final class AppSettings: ObservableObject {
         toneCheck = load("toneCheck", true)
         savedPrompts = load("savedPrompts", SavedPrompt.defaults)
         collectStats = load("collectStats", true)
+        showSpendInMenuBar = load("showSpendInMenuBar", true)
         autocomplete = load("autocomplete", true)
         // Older versions stored a length name instead of a word count.
         let oldLength = load("completionLength", CompletionLength.phrase)
