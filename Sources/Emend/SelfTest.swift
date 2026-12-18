@@ -238,6 +238,13 @@ enum SelfTest {
                       && reply(plain, nil).contains { $0.original == "posible" }, "terms live: when the model's reply is refused or missing, the spell checker's fix shows")
                 check(!reads || !reply("She is preparing her oposiciones this year", "She is preparing for her civil service exams this year").contains { $0.original == "oposiciones" },
                       "terms live: a term the model translated doesn't bring the spell checker's guess back")
+                // The other way round, and short words: English put into a Spanish message is left as it is.
+                let guess = { (w: String, r: String) in Issue(range: NSRange(location: 0, length: (w as NSString).length), kind: .spelling, original: w, replacement: r, explanation: "") }
+                check(ChatRules.isBorrowedGuess(guess("easy", "esa"), checked: es) && ChatRules.isFarBorrowedGuess(guess("easy", "esa"), checked: es)
+                      && !ChatRules.isFarBorrowedGuess(guess("hacr", "hacer"), checked: es),
+                      "terms: a guess that turns a short word of the other language into an unrelated word is never shown")
+                check(!ChatRules.isFarBorrowedGuess(guess("posible", "possible"), checked: en) && !ChatRules.isFarBorrowedGuess(guess("diferente", "different"), checked: en),
+                      "terms: a guess a letter or so away from such a word is still left to the model")
                 ChatRules.ownForTests = nil
             }
             check(ChatRules.unanswered("{\"sentences\":[{\"id\":1,\"text\":\"\"},{\"id\":2,\"text\":\"Fine.\"}]}", sentences: [1: "It is fine.", 2: "Fine.", 3: "Ok then."]) == [1, 3]

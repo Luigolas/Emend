@@ -512,7 +512,18 @@ enum ChatRules {
     /// A spell checker guess for a word of the writer's other language ("autonomo" → "autonomy"). The spell checker
     /// can't tell a term used on purpose from a misspelling ("posible"): while the AI reads the text, it decides.
     @MainActor static func isBorrowedGuess(_ issue: Issue, checked: WritingLanguage) -> Bool {
-        issue.kind == .spelling && issue.original.count >= 5 && isBorrowed(issue.original, checked: checked)
+        issue.kind == .spelling && isBorrowed(issue.original, checked: checked)
+    }
+
+    /// A guess that turns a word of the writer's other language into another word altogether: "easy" → "esa" in a
+    /// Spanish message. People mix their two languages in chat; such a guess is never shown, with or without the AI.
+    /// A guess a letter or so away ("posible" → "possible", "diferente" → "different") may be the misspelling it
+    /// looks like, and is judged by `isBorrowedGuess`.
+    @MainActor static func isFarBorrowedGuess(_ issue: Issue, checked: WritingLanguage) -> Bool {
+        guard issue.kind == .spelling, isBorrowed(issue.original, checked: checked) else { return false }
+        let core = { (s: String) in s.trimmingCharacters(in: .punctuationCharacters).lowercased() }
+        let (from, to) = (core(issue.original), core(issue.replacement))
+        return CheckPrompt.editDistance(from, to) > max(1, from.count / 4)
     }
 
     // MARK: - Which language a short message is in

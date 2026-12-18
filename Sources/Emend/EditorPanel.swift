@@ -51,7 +51,7 @@ enum GrammarService {
         var all = ai.filter { !dict.contains($0.original.lowercased()) && !ChatRules.changesTerm($0.original, $0.replacement, terms) }
         func free(_ r: NSRange) -> Bool { !all.contains { NSIntersectionRange($0.range, r).length > 0 || $0.range.location == r.location } }
         for sp in TextTools.spelling(text, language: language.spellCode, ignored: dict)
-        where free(sp.range) && !(aiRead(sp.range) && (ChatRules.isGuessedSplit(sp, in: text, language: language.spellCode) || ChatRules.isBorrowedGuess(sp, checked: language))) { all.append(sp) }
+        where free(sp.range) && !ChatRules.isFarBorrowedGuess(sp, checked: language) && !(aiRead(sp.range) && (ChatRules.isGuessedSplit(sp, in: text, language: language.spellCode) || ChatRules.isBorrowedGuess(sp, checked: language))) { all.append(sp) }
         for rule in LocalRules.find(text, languageCode: language.spellCode, includeConciseness: false) where free(rule.range) { all.append(rule) }
         let ns = text as NSString
         let links = ChatRules.links(in: text)

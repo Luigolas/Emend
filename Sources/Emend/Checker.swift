@@ -1068,6 +1068,7 @@ final class Checker: ObservableObject {
             .filter { !isBeingTyped($0.range) }
             .filter { !(aiReads && ChatRules.isGuessedSplit($0, in: text, language: language.spellCode)) }
             .filter { !(borrowedGuess($0) && settled($0)) }
+            .filter { !(ChatRules.widerFixes && ChatRules.isFarBorrowedGuess($0, checked: language)) }
         var local = spell
         // Instant rules (doubled words, a/an, spacing, confused words, wordy phrases). The AI's and the spell
         // checker's fixes come first where they overlap; wordy phrases wait if the AI rewrote that sentence.
