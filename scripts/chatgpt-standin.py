@@ -122,6 +122,9 @@ class H(BaseHTTPRequestHandler):
             st["lastEffort"] = (b.get("reasoning") or {}).get("effort")
             if b.get("model") == "standin-picky" and st["lastEffort"] in ("none", "minimal"):
                 return self.send(400, {"error": {"code": "unsupported_value", "param": "reasoning.effort", "message": "not this level"}})
+            if b.get("model") == "standin-down" or (b.get("model") == "standin-busy" and st.setdefault("busy", 0) == 0):
+                st["busy"] = 1
+                return self.send(503, {"error": {"code": "subscription_sharing_user_unavailable", "message": "try again"}})
             if "text" in b:
                 return self.send(400, {"error": {"code": "subscription_sharing_unsupported_capability", "param": "text.format", "message": "not here"}})
             ev = [{"type": "response.created"}, {"type": "response.output_text.delta", "delta": "Hello, "}]

@@ -450,7 +450,7 @@ struct ChatGPTClient: LLMClient {
                     attempt["text"] = ["format": ["type": "json_schema", "name": "result", "schema": schema, "strict": true]]
                 }
             }
-            do { return try await send(attempt, purpose) } catch AIError.http(400, let why) {
+            do { return try await sendPatiently(attempt, purpose) } catch AIError.http(400, let why) {
                 lastError = AIError.http(400, why)
                 switch ChatGPTClient.refusedField(why, hadSchema: attempt["text"] != nil, hadReasoning: attempt["reasoning"] != nil) {
                 case "text": known.noSchema = true
@@ -480,6 +480,14 @@ struct ChatGPTClient: LLMClient {
         func set(_ v: Learned) { lock.lock(); value = v; lock.unlock() }
     }
     private static let learned = LearnedBox()
+
+    /// The plan route now and then answers 503 ("unavailable") to a request it takes a moment later: ask once more.
+    private func sendPatiently(_ body: [String: Any], _ purpose: AIPurpose) async throws -> String {
+        do { return try await send(body, purpose) } catch AIError.http(503, _) {
+            try await Task.sleep(nanoseconds: 400_000_000)
+            return try await send(body, purpose)
+        }
+    }
 
     private func send(_ body: [String: Any], _ purpose: AIPurpose) async throws -> String {
         let credentials: ChatGPTPlan.Credentials
@@ -709,6 +717,13 @@ extension ChatGPTPlan {
         check(seen["badBodies"] as? Int == 0, "every request had store false, stream true, instructions, and no unsupported field")
         let limited = ChatGPTClient(checkModel: "standin-limit", chatModel: "standin-limit")
         check(await outcome { _ = try await limited.complete(system: "s", messages: [.init(role: .user, text: "u")], jsonSchema: nil, purpose: .check) } == "planLimit", "a usage limit that arrives mid-reply is reported as one")
+        let busy = ChatGPTClient(checkModel: "standin-busy", chatModel: "standin-busy")
+        check(await outcome { _ = try await busy.complete(system: "s", messages: [.init(role: .user, text: "u")], jsonSchema: nil, purpose: .check) } == "ok", "a request refused as unavailable is asked once more")
+        let down = ChatGPTClient(checkModel: "standin-down", chatModel: "standin-down")
+        let beforeDown = (await stats())["responses"] as? Int ?? 0
+        let downOutcome = await outcome { _ = try await down.complete(system: "s", messages: [.init(role: .user, text: "u")], jsonSchema: nil, purpose: .check) }
+        let afterDown = (await stats())["responses"] as? Int ?? 0
+        check(downOutcome != "ok" && afterDown == beforeDown + 2, "a service that stays unavailable is asked twice, no more")
         let cut = ChatGPTClient(checkModel: "standin-cut", chatModel: "standin-cut")
         check(await outcome { _ = try await cut.complete(system: "s", messages: [.init(role: .user, text: "u")], jsonSchema: nil, purpose: .check) } == "badResponse", "a reply that stops before it is complete is not used")
 
