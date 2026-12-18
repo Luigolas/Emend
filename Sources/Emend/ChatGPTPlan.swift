@@ -620,7 +620,8 @@ struct ChatGPTClient: LLMClient {
         for try await line in bytes.lines { stream.feed(line) }
         if let failure = stream.failure { throw failure.contains("usage_limit") ? AIError.planLimit : AIError.http(502, failure) }
         guard stream.completed, !stream.text.isEmpty else { throw AIError.badResponse }
-        if var usage = stream.usage {
+        // The stand-in service of `--chatgpt selftest` is no use of the plan: it stays out of the cost.
+        if var usage = stream.usage, ChatGPTPlan.resource.contains("api.openai.com") {
             // What the same request costs with a pay-per-token key, to show what the plan is worth.
             usage.cost = Usage.listPrice(body["model"] as? String ?? "", usage)
             Spend.record(usage, purpose: purpose, source: "chatgpt:" + (body["model"] as? String ?? ""), started: started)
