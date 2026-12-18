@@ -17,6 +17,8 @@ enum AIPurpose {
 
 enum AIError: LocalizedError {
     case noKey, noModel, noLocalModel, onDeviceUnavailable(String), http(Int, String), refused, badResponse, cancelled
+    /// The ChatGPT plan: not signed in (or the sign-in ran out), and the plan's or the app's usage limit reached.
+    case signIn, planLimit
 
     var errorDescription: String? {
         switch self {
@@ -28,6 +30,8 @@ enum AIError: LocalizedError {
         case .refused: "The AI declined this request."
         case .badResponse: "The AI sent a reply Emend couldn't read."
         case .cancelled: "Cancelled."
+        case .signIn: "Sign in with ChatGPT in Settings → AI Engine."
+        case .planLimit: "ChatGPT plan usage limit reached. See Manage usage in Settings → AI Engine."
         }
     }
 }
@@ -235,6 +239,9 @@ enum ModelLister {
         case .ollama:
             let json = await get(ollamaURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api/tags")
             return (json?["models"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+        case .chatgpt:
+            // The models this ChatGPT account may use, in the service's own order.
+            return ((try? await ChatGPTPlan.models()) ?? []).map(\.slug)
         }
     }
 }
@@ -325,6 +332,7 @@ struct OnDeviceClient: LLMClient {
 enum AI {
     static func client() throws -> LLMClient {
         let s = AppSettings.shared
+        if let model = ChatGPTPlan.forcedModel { return ChatGPTClient(checkModel: model, chatModel: model) }
         switch s.engine {
         case .onDevice:
             #if canImport(FoundationModels)
@@ -345,6 +353,11 @@ enum AI {
                 // Local models can be slow to load the first time.
                 return OpenAIClient(baseURL: base, key: nil, checkModel: s.checkModel, chatModel: s.chatModel, timeoutScale: 4)
             }
+            if s.provider == .chatgpt {
+                guard ChatGPTPlan.load() != nil else { throw AIError.signIn }
+                guard !s.checkModel.isEmpty else { throw AIError.noModel }
+                return ChatGPTClient(checkModel: s.checkModel, chatModel: s.chatModel.isEmpty ? s.checkModel : s.chatModel)
+            }
             guard let key = Keychain.get(s.provider) else { throw AIError.noKey }
             switch s.provider {
             case .anthropic: return AnthropicClient(key: key, checkModel: s.checkModel, chatModel: s.chatModel)
@@ -353,7 +366,7 @@ enum AI {
             case .openrouter:
                 return OpenAIClient(baseURL: "https://openrouter.ai/api/v1", key: key, checkModel: s.checkModel, chatModel: s.chatModel,
                                     extraHeaders: ["X-Title": "Emend"])
-            case .ollama: throw AIError.noKey   // handled above
+            case .ollama, .chatgpt: throw AIError.noKey   // handled above
             }
         }
     }
@@ -376,10 +389,13 @@ enum AI {
 
     static var isConfigured: Bool {
         let s = AppSettings.shared
+        if ChatGPTPlan.forcedModel != nil { return ChatGPTPlan.load() != nil }
         switch s.engine {
         case .onDevice: return OnDevice.unavailableReason == nil
         case .local: return ModelStore.shared.model(s.localModelID).map { ModelStore.shared.installed.contains($0.id) } ?? false
-        case .cloud: return s.provider.needsKey ? Keychain.get(s.provider) != nil : !s.checkModel.isEmpty
+        case .cloud:
+            if s.provider == .chatgpt { return ChatGPTPlan.load() != nil && !s.checkModel.isEmpty }
+            return s.provider.needsKey ? Keychain.get(s.provider) != nil : !s.checkModel.isEmpty
         }
     }
 }

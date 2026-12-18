@@ -432,6 +432,7 @@ struct AIPane: View {
     @Loc private var testState: TestState = .idle
     @Loc private var models: [String] = []
     @Loc private var loadingModels = false
+    @ObservedObject private var account = ChatGPTAccount.shared
 
     enum TestState: Equatable { case idle, running, ok, failed(String) }
 
@@ -444,6 +445,7 @@ struct AIPane: View {
                 .pickerStyle(.segmented)
                 Text(settings.engine == .cloud
                      ? (settings.provider.isLocal ? "Uses models running in Ollama on this Mac. Nothing leaves your computer."
+                        : settings.provider.usesSignIn ? "Your text is sent to OpenAI under your ChatGPT account, and counts against your plan's allowance."
                                                   : "Best quality. Your text is sent to the provider you choose, using your own API key.")
                      : settings.engine == .local
                      ? "Download a free model from Hugging Face and run it on this Mac. Private and works offline."
@@ -466,6 +468,8 @@ struct AIPane: View {
                                 if hasKey { Button("Remove") { Keychain.set(nil, for: settings.provider); refreshKey() } }
                             }
                         }
+                    } else if settings.provider.usesSignIn {
+                        ChatGPTSection()
                     } else {
                         LabeledContent("Ollama address") {
                             HStack {
@@ -494,7 +498,8 @@ struct AIPane: View {
                             case .ok: Label("Working", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                             case .failed(let msg): Text(msg).font(.caption).foregroundStyle(.red).lineLimit(2)
                             }
-                            Button("Test") { test() }.disabled((settings.provider.needsKey && !hasKey) || testState == .running)
+                            Button("Test") { test() }
+                                .disabled((settings.provider.needsKey && !hasKey) || (settings.provider.usesSignIn && !account.isSignedIn) || testState == .running)
                         }
                     }
                 } header: {
@@ -519,7 +524,8 @@ struct AIPane: View {
                 } header: {
                     Text("Models")
                 } footer: {
-                    Text(models.isEmpty ? "Type a model name, or add your key to choose from the provider's list."
+                    Text(models.isEmpty ? (settings.provider.usesSignIn ? "Sign in to see the models your plan includes."
+                                                                        : "Type a model name, or add your key to choose from the provider's list.")
                                         : "\(models.count) models available from \(settings.provider.label).")
                 }
             } else if settings.engine == .local {
@@ -538,6 +544,8 @@ struct AIPane: View {
         }
         .onAppear { refreshKey(); loadModels() }
         .onChange(of: settings.provider) { _, _ in refreshKey(); testState = .idle; models = []; loadModels() }
+        // Signing in or out changes which models there are.
+        .onChange(of: account.isSignedIn) { _, _ in if settings.provider.usesSignIn { testState = .idle; models = []; loadModels() } }
     }
 
     private func refreshKey() { hasKey = Keychain.get(settings.provider) != nil; keyDraft = "" }
@@ -555,6 +563,7 @@ struct AIPane: View {
         let provider = settings.provider
         let key = Keychain.get(provider)
         if provider.needsKey && key == nil && provider != .openrouter { models = []; return }
+        if provider.usesSignIn && !account.isSignedIn { models = []; return }
         loadingModels = true
         Task {
             let list = await ModelLister.fetch(provider, key: key, ollamaURL: settings.ollamaURL)
@@ -565,6 +574,11 @@ struct AIPane: View {
             if provider == .ollama, let first = list.first {
                 if settings.checkModel.isEmpty { settings.checkModel = first }
                 if settings.chatModel.isEmpty { settings.chatModel = first }
+            }
+            // The plan's models are only known after signing in: start with its small fast one for checking.
+            if provider == .chatgpt, let pick = ChatGPTPlan.defaultModels(from: list) {
+                if settings.checkModel.isEmpty { settings.checkModel = pick.check }
+                if settings.chatModel.isEmpty { settings.chatModel = pick.chat }
             }
         }
     }
@@ -760,6 +774,8 @@ struct PrivacyPane: View {
                 PrivacyRow(symbol: "internaldrive", title: "Spelling is checked on your Mac",
                            detail: settings.engine != .cloud || settings.provider.isLocal
                                ? "Grammar and rewrites also run on your Mac. Nothing is sent anywhere."
+                               : settings.provider.usesSignIn
+                               ? "For grammar and rewrites, only the sentences being checked are sent to OpenAI, under your ChatGPT account. Emend has no servers and keeps no copy."
                                : "For grammar and rewrites, only the sentences being checked are sent to \(settings.provider.label), using your key. Emend has no servers and keeps no copy.")
                 PrivacyRow(symbol: "key.fill", title: "Your API key stays in the Keychain", detail: "It's only sent to your provider.")
             }

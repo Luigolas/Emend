@@ -118,6 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { exit(await Spend.selfCheck(baseURL: url) ? 0 : 1) }
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--chatgpt") {
+            let rest = Array(CommandLine.arguments[(i + 1)...].prefix { !$0.hasPrefix("-") })
+            Task { exit(await ChatGPTPlan.command(rest) ? 0 : 1) }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             Snapshot.run(to: CommandLine.arguments[i + 1]); exit(0)
         }

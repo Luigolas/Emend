@@ -1156,7 +1156,7 @@ final class Checker: ObservableObject {
         let client: LLMClient
         do { client = try AI.client() } catch {
             status = (error as? AIError).map {
-                switch $0 { case .noKey, .noModel, .noLocalModel: return .needsSetup; default: return .error($0.localizedDescription) }
+                switch $0 { case .noKey, .noModel, .noLocalModel, .signIn: return .needsSetup; default: return .error($0.localizedDescription) }
             } ?? .error(error.localizedDescription)
             recompute()   // no AI will read this text: the spell checker's guesses are shown again
             return

@@ -5,6 +5,31 @@ import AppKit
 enum SelfTest {
     private static var failures = 0
 
+    /// The modulus and exponent of an RSA public key as the system exports it (SEQUENCE { INTEGER, INTEGER }).
+    private static func rsaNumbers(_ der: Data) -> (Data, Data)? {
+        let b = [UInt8](der)
+        var i = 0
+        func length() -> Int? {
+            guard i < b.count else { return nil }
+            let first = Int(b[i]); i += 1
+            if first < 128 { return first }
+            var n = 0
+            for _ in 0..<(first & 0x7f) { guard i < b.count else { return nil }; n = n << 8 | Int(b[i]); i += 1 }
+            return n
+        }
+        func integer() -> Data? {
+            guard i < b.count, b[i] == 0x02 else { return nil }
+            i += 1
+            guard let n = length(), i + n <= b.count else { return nil }
+            defer { i += n }
+            return Data(b[i..<(i + n)])
+        }
+        guard !b.isEmpty, b[0] == 0x30 else { return nil }
+        i = 1
+        guard length() != nil, let n = integer(), let e = integer() else { return nil }
+        return (n, e)
+    }
+
     private static func check(_ ok: Bool, _ name: String) {
         print(ok ? "  ok   \(name)" : "  FAIL \(name)")
         if !ok { failures += 1 }
@@ -269,6 +294,88 @@ enum SelfTest {
                   && abs((sum.monthlyRate ?? 0) - 0.60028 / 4 * 30) < 1e-9 && sum.kinds[.check]?.requests == 2 && sum.kinds[.test]?.unpriced == 1
                   && Spend.money(0) == "$0.00" && Spend.money(0.004) == "$0.004" && Spend.money(0.0001) == "<$0.001" && Spend.money(1.239) == "$1.24",
                   "cost: replies are added up per day and kind, a request with no price is counted apart, and the monthly rate is over the days counted")
+            // The ChatGPT plan in the cost totals: counted, never charged, and a file from before it still reads.
+            var planBook = SpendBook()
+            planBook.add(Usage(input: 1_000_000, output: 1_000_000, cost: Usage.listPrice("gpt-6-luna", Usage(input: 1_000_000, output: 1_000_000)), plan: true), kind: .check, on: "2026-12-20")
+            planBook.add(Usage(input: 10, output: 5, cost: nil, plan: true), kind: .check, on: "2026-12-20")
+            if let routed { planBook.add(routed, kind: .check, on: "2026-12-20") }
+            let planSum = planBook.summary(now: noon, calendar: cal)
+            let oldFile = Data(#"{"days":{"2026-12-17":{"test":{"requests":19,"input":24462,"output":4117,"cost":0.0045,"unpriced":0}}}}"#.utf8)
+            let oldBook = try? JSONDecoder().decode(SpendBook.self, from: oldFile)
+            let again = (try? JSONEncoder().encode(planBook)).flatMap { try? JSONDecoder().decode(SpendBook.self, from: $0) }
+            check(planSum.month.requests == 3 && planSum.month.planRequests == 2 && abs(planSum.month.planValue - 0.6) < 1e-9
+                  && abs(planSum.month.cost - 0.00014) < 1e-9 && planSum.month.unpriced == 0
+                  && planSum.month.planLine == "2 requests · worth about $0.60" && sum.month.planLine == nil
+                  && oldBook?.days["2026-12-17"]?["test"]?.requests == 19 && oldBook?.days["2026-12-17"]?["test"]?.cost == 0.0045 && again == planBook,
+                  "cost: requests on the ChatGPT plan are counted and valued but not charged, and totals saved before still read")
+            // Signing in with ChatGPT: the pieces that need no network.
+            let authURL = ChatGPTPlan.authorizeURL(clientID: nil, hostID: "urn:uuid:1", redirect: "http://127.0.0.1:1455/auth/callback", state: "s+1", nonce: "n", challenge: "c")
+            let authItems = Dictionary(uniqueKeysWithValues: (URLComponents(url: authURL, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            let backURL = ChatGPTPlan.authorizeURL(clientID: "oaiapp_1", hostID: "urn:uuid:1", redirect: "r", state: "s", nonce: "n", challenge: "c", idTokenHint: "t", askAgain: true)
+            let backItems = Dictionary(uniqueKeysWithValues: (URLComponents(url: backURL, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            check(ChatGPTPlan.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+                  && authURL.host == "auth.openai.com" && authItems["client_id"] == "dynamic_agent_client" && authItems["agent_name_hint"] == "Emend"
+                  && authItems["scope"] == "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+                  && authItems["resource"] == "https://api.openai.com/v1" && authItems["state"] == "s+1" && !authURL.absoluteString.contains("s+1")
+                  && authItems["code_challenge_method"] == "S256" && authItems["redirect_uri"] == "http://127.0.0.1:1455/auth/callback"
+                  && backItems["client_id"] == "oaiapp_1" && backItems["agent_name_hint"] == nil && backItems["id_token_hint"] == "t" && backItems["prompt"] == "consent",
+                  "chatgpt: the sign-in address registers the app the first time and uses its issued ID after that")
+            let cb = Loopback.query(ofRequest: "GET /auth/callback?code=abc&state=x%2By&client_id=oaiapp_1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            check(cb?["code"] == "abc" && cb?["state"] == "x+y" && cb?["client_id"] == "oaiapp_1"
+                  && Loopback.query(ofRequest: "GET /favicon.ico HTTP/1.1\r\n\r\n") == nil && Loopback.query(ofRequest: "POST /auth/callback?code=1 HTTP/1.1\r\n\r\n") == nil
+                  && Loopback.query(ofRequest: "") == nil,
+                  "chatgpt: only the sign-in's own way back is read")
+            var stream = ResponseStream()
+            for line in ["event: response.output_text.delta", #"data: {"type":"response.output_text.delta","delta":"Hel"}"#, "", #"data: {"type":"response.output_text.delta","delta":"lo"}"#,
+                         #"data: {"type":"response.completed","response":{"usage":{"input_tokens":43,"output_tokens":5}}}"#, "data: [DONE]"] { stream.feed(line) }
+            var limitStream = ResponseStream()
+            limitStream.feed(#"data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}"#)
+            var cutStream = ResponseStream()
+            cutStream.feed(#"data: {"type":"response.output_text.delta","delta":"Hel"}"#)
+            check(stream.text == "Hello" && stream.completed && stream.failure == nil && stream.usage == Usage(input: 43, output: 5, cost: nil, plan: true)
+                  && limitStream.failure == "subscription_sharing_usage_limit_exceeded" && !limitStream.completed && !cutStream.completed && cutStream.failure == nil,
+                  "chatgpt: a streamed reply is put together, and one that failed or stopped early is told apart")
+            check(ChatGPTClient.refusedField("subscription_sharing_unsupported_capability [text.format]", hadSchema: true, hadReasoning: true) == "text"
+                  && ChatGPTClient.refusedField("unsupported_value [reasoning.effort]", hadSchema: true, hadReasoning: true) == "reasoning"
+                  && ChatGPTClient.refusedField("invalid_request_error", hadSchema: false, hadReasoning: true) == "reasoning"
+                  && ChatGPTClient.refusedField("invalid_request_error", hadSchema: false, hadReasoning: false) == nil
+                  && ChatGPTPlan.endsSession("invalid_grant") && ChatGPTPlan.endsSession("refresh_token_reused") && !ChatGPTPlan.endsSession("server_error") && !ChatGPTPlan.endsSession("")
+                  && ChatGPTPlan.errorCode(["error": ["code": "c", "param": "p", "message": "m"]]) == "c [p]" && ChatGPTPlan.errorCode(["detail": "d"]) == "d"
+                  && ChatGPTPlan.defaultModels(from: ["gpt-big", "gpt-6-luna-pro", "gpt-6-luna"])?.check == "gpt-6-luna"
+                  && ChatGPTPlan.defaultModels(from: ["gpt-big", "gpt-6-luna"])?.chat == "gpt-big" && ChatGPTPlan.defaultModels(from: []) == nil,
+                  "chatgpt: what the route refuses is found from the error, and the small model is picked for checking")
+            // The ID token: signed by the service's key, for this app, this attempt, and not expired.
+            let keyAttrs: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048]
+            if let priv = SecKeyCreateRandomKey(keyAttrs as CFDictionary, nil), let pub = SecKeyCopyPublicKey(priv),
+               let der = SecKeyCopyExternalRepresentation(pub, nil) as Data?, let (n, e) = rsaNumbers(der) {
+                let jwk: [String: Any] = ["kty": "RSA", "kid": "k1", "n": ChatGPTPlan.base64url(n), "e": ChatGPTPlan.base64url(e)]
+                func token(_ claims: [String: Any], alg: String = "RS256") -> String {
+                    let head = ChatGPTPlan.base64url(try! JSONSerialization.data(withJSONObject: ["alg": alg, "kid": "k1"])) + "."
+                        + ChatGPTPlan.base64url(try! JSONSerialization.data(withJSONObject: claims))
+                    let sig = SecKeyCreateSignature(priv, .rsaSignatureMessagePKCS1v15SHA256, Data(head.utf8) as CFData, nil) as Data? ?? Data()
+                    return head + "." + ChatGPTPlan.base64url(sig)
+                }
+                let at = Date(timeIntervalSince1970: 1_800_000_000)
+                let claims: [String: Any] = ["iss": "https://auth.openai.com", "aud": "oaiapp_1", "sub": "u1", "email": "a@example.com", "exp": 1_800_003_600, "nonce": "n1"]
+                func why(_ jwt: String, keys: [[String: Any]]? = nil, client: String = "oaiapp_1", nonce: String = "n1", now: Date = at) -> String {
+                    do { _ = try ChatGPTPlan.verify(jwt, keys: keys ?? [jwk], issuer: "https://auth.openai.com", clientID: client, nonce: nonce, now: now); return "ok" }
+                    catch { return error.localizedDescription }
+                }
+                let good = token(claims)
+                let who = try? ChatGPTPlan.verify(good, keys: [jwk], issuer: "https://auth.openai.com", clientID: "oaiapp_1", nonce: "n1", now: at)
+                var forged = claims; forged["sub"] = "u2"
+                let parts = good.split(separator: ".").map(String.init)
+                let swapped = parts[0] + "." + ChatGPTPlan.base64url(try! JSONSerialization.data(withJSONObject: forged)) + "." + parts[2]
+                var elsewhere = claims; elsewhere["iss"] = "https://example.com"
+                check(who?.subject == "u1" && who?.email == "a@example.com"
+                      && why(swapped).contains("signature") && why(good, client: "oaiapp_2").contains("another app") && why(good, nonce: "n2").contains("another sign-in")
+                      && why(good, now: at.addingTimeInterval(7200)).contains("expired") && why(token(elsewhere)).contains("issuer")
+                      && why(token(claims, alg: "none")).contains("doesn't check") && why(parts[0] + "." + parts[1] + ".").contains("signature")
+                      && why(good, keys: []).contains("no matching key") && why("not.a.token") != "ok" && why("") != "ok",
+                      "chatgpt: an ID token is only believed with the service's signature, for this app and this sign-in attempt")
+            } else {
+                check(false, "chatgpt: a test key could be made")
+            }
             // Underlines in web-based fields: the pieces of text inside the field are placed in the field's text.
             let webText = "I have opened the page: https://example.com/a\nIn any case, it is a test" as NSString
             let placed = WebText.place(["I have opened the page: ", "https://example.com/a", "Send", " In any case, it is ", "a", " test"], in: webText)

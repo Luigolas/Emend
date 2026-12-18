@@ -15,7 +15,7 @@ enum EngineKind: String, CaseIterable, Codable, Identifiable {
 }
 
 enum Provider: String, CaseIterable, Codable, Identifiable {
-    case anthropic, openai, gemini, openrouter, ollama
+    case anthropic, openai, gemini, openrouter, ollama, chatgpt
     var id: String { rawValue }
 
     var label: String {
@@ -25,6 +25,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         case .gemini: "Google Gemini"
         case .openrouter: "OpenRouter"
         case .ollama: "Ollama"
+        case .chatgpt: "ChatGPT plan"
         }
     }
 
@@ -36,10 +37,13 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         case .gemini: "Gemini models. Get a key at aistudio.google.com."
         case .openrouter: "One key for hundreds of models from many companies. Get a key at openrouter.ai."
         case .ollama: "Models running on this Mac in the Ollama app. No key needed; nothing leaves your Mac."
+        case .chatgpt: "Uses your ChatGPT plan's allowance instead of a pay-per-token key. You sign in with ChatGPT in Settings → AI Engine."
         }
     }
 
-    var needsKey: Bool { self != .ollama }
+    var needsKey: Bool { self != .ollama && self != .chatgpt }
+    /// Signed in to in the browser, where the others take a key.
+    var usesSignIn: Bool { self == .chatgpt }
     var isLocal: Bool { self == .ollama }
 
     var defaultCheckModel: String {
@@ -48,7 +52,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         case .openai: "gpt-5-mini"
         case .gemini: "gemini-flash-latest"
         case .openrouter: "openrouter/auto"
-        case .ollama: ""
+        case .ollama, .chatgpt: ""
         }
     }
 
@@ -58,7 +62,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         case .openai: "gpt-5"
         case .gemini: "gemini-pro-latest"
         case .openrouter: "openrouter/auto"
-        case .ollama: ""
+        case .ollama, .chatgpt: ""
         }
     }
 
@@ -68,7 +72,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         case .openai: "sk-…"
         case .gemini: "AIza…"
         case .openrouter: "sk-or-…"
-        case .ollama: ""
+        case .ollama, .chatgpt: ""
         }
     }
 }
@@ -240,6 +244,8 @@ final class AppSettings: ObservableObject {
     @Published var collectStats: Bool { didSet { save("collectStats", collectStats) } }
     /// This month's AI cost next to the menu bar icon (Spend.swift).
     @Published var showSpendInMenuBar: Bool { didSet { save("showSpendInMenuBar", showSpendInMenuBar) } }
+    /// The one-time "You're using your ChatGPT plan" notice has been read.
+    @Published var chatGPTNoticeSeen: Bool { didSet { save("chatGPTNoticeSeen", chatGPTNoticeSeen) } }
     /// Gray next-word suggestions after the cursor.
     @Published var autocomplete: Bool { didSet { save("autocomplete", autocomplete) } }
     /// Longest suggestion, in words (1, 2, 4, 7, 10 or 15).
@@ -368,6 +374,7 @@ final class AppSettings: ObservableObject {
         savedPrompts = load("savedPrompts", SavedPrompt.defaults)
         collectStats = load("collectStats", true)
         showSpendInMenuBar = load("showSpendInMenuBar", true)
+        chatGPTNoticeSeen = load("chatGPTNoticeSeen", false)
         autocomplete = load("autocomplete", true)
         // Older versions stored a length name instead of a word count.
         let oldLength = load("completionLength", CompletionLength.phrase)

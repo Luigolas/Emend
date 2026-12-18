@@ -11,6 +11,9 @@ struct Usage: Equatable {
     var output = 0
     /// US dollars. Nil when the service gives no price and none is known for the model.
     var cost: Double?
+    /// Paid for by a subscription (the ChatGPT plan): nothing is charged, and `cost` is what a pay-per-token key
+    /// would have been charged for it.
+    var plan = false
 
     /// OpenAI-compatible reply (OpenRouter, OpenAI). OpenRouter adds "cost", the amount it charged.
     static func openAI(_ json: [String: Any], model: String) -> Usage? {
@@ -36,13 +39,15 @@ struct Usage: Equatable {
         return Usage(input: u["promptTokenCount"] as? Int ?? 0, output: (u["candidatesTokenCount"] as? Int ?? 0) + thoughts)
     }
 
-    /// Dollars per million tokens (input, output) for models used with an Anthropic key, whose replies carry no price.
-    /// List prices of November 2026: an estimate, where OpenRouter's figure is the real charge.
+    /// Dollars per million tokens (input, output) for models whose replies carry no price: Claude with an Anthropic
+    /// key, and the models of the ChatGPT plan. List prices of late 2026: an estimate, where OpenRouter's figure is
+    /// the real charge.
     private static let prices: [(prefix: String, input: Double, output: Double)] = [
         ("claude-haiku-5-5", 0.10, 0.50), ("claude-haiku-4-5", 1, 5),
         ("claude-sonnet-5", 2, 10), ("claude-sonnet-4", 3, 15),
         ("claude-opus-5-5", 4, 20), ("claude-opus-5", 5, 25), ("claude-opus-4", 5, 25),
         ("claude-fable-5-2", 8, 40), ("claude-fable-5", 10, 50),
+        ("gpt-6-luna", 0.10, 0.50), ("gpt-5.6-luna", 0.20, 1.20),
     ]
 
     static func listPrice(_ model: String, _ u: Usage) -> Double? {
@@ -60,14 +65,42 @@ struct SpendEntry: Codable, Equatable {
     var cost = 0.0
     /// Requests whose price isn't known: counted here, and missing from `cost`.
     var unpriced = 0
+    /// Requests a subscription paid for (the ChatGPT plan). They are in `requests` and the tokens, not in `cost`.
+    var planRequests = 0
+    /// What those would have cost with a pay-per-token key, where the model's list price is known.
+    var planValue = 0.0
+
+    init() {}
+
+    /// Files written before plan use was counted have no plan fields.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requests = try c.decodeIfPresent(Int.self, forKey: .requests) ?? 0
+        input = try c.decodeIfPresent(Int.self, forKey: .input) ?? 0
+        output = try c.decodeIfPresent(Int.self, forKey: .output) ?? 0
+        cost = try c.decodeIfPresent(Double.self, forKey: .cost) ?? 0
+        unpriced = try c.decodeIfPresent(Int.self, forKey: .unpriced) ?? 0
+        planRequests = try c.decodeIfPresent(Int.self, forKey: .planRequests) ?? 0
+        planValue = try c.decodeIfPresent(Double.self, forKey: .planValue) ?? 0
+    }
 
     mutating func add(_ u: Usage) {
         requests += 1; input += u.input; output += u.output
-        if let c = u.cost { cost += c } else { unpriced += 1 }
+        if u.plan { planRequests += 1; planValue += u.cost ?? 0 }
+        else if let c = u.cost { cost += c } else { unpriced += 1 }
     }
 
     mutating func add(_ o: SpendEntry) {
         requests += o.requests; input += o.input; output += o.output; cost += o.cost; unpriced += o.unpriced
+        planRequests += o.planRequests; planValue += o.planValue
+    }
+
+    /// "1,240 requests · worth about $0.31": what the plan paid for, and what a pay-per-token key would have been
+    /// charged for it. Nil when the plan paid for nothing.
+    var planLine: String? {
+        guard planRequests > 0 else { return nil }
+        let worth = planValue > 0 ? " · worth about \(Spend.money(planValue))" : ""
+        return "\(planRequests.formatted()) \(planRequests == 1 ? "request" : "requests")\(worth)"
     }
 }
 
@@ -160,7 +193,7 @@ final class Spend: ObservableObject {
         ?? AppFolder.support.appendingPathComponent("spend.json")
     private let queue = DispatchQueue(label: "emend.spend")
     /// The scoring and test runs from the command line pay for their requests too: they are counted apart.
-    private static let isTestRun = CommandLine.arguments.dropFirst().contains { ["--evaltest", "--realtest", "--aitest", "--localtest", "--spendtest"].contains($0) }
+    private static let isTestRun = CommandLine.arguments.dropFirst().contains { ["--evaltest", "--realtest", "--aitest", "--localtest", "--spendtest", "--chatgpt"].contains($0) }
 
     private init() { book = read() }
 
@@ -195,6 +228,9 @@ final class Spend: ObservableObject {
         print("requests \(after.allTime.requests - before.requests), tokens in \(after.allTime.input - before.input) out \(after.allTime.output - before.output), cost \(after.allTime.cost - before.cost), shown as \(money(after.month.cost)), kinds \(after.kinds.keys.map(\.rawValue).sorted())")
         return after.allTime.requests == before.requests + 1
     }
+
+    /// For `--snapshot`: shows totals without writing them.
+    func preview(_ sample: SpendBook) { book = sample }
 
     /// Picks up what another process (a test run) wrote.
     func reload() {
@@ -248,11 +284,19 @@ struct SpendPanel: View {
                     Text("\(s.month.unpriced) requests had no price and are not in the total.")
                         .font(.system(size: 10.5)).foregroundStyle(.orange)
                 }
+                if let plan = s.month.planLine {
+                    HStack(spacing: 6) {
+                        Text("ChatGPT plan: " + plan).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                        Spacer(minLength: 0)
+                        Link("Manage usage", destination: URL(string: ChatGPTPlan.usageSettings)!)
+                    }
+                    .font(.system(size: 10.5))
+                }
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .accessibilityElement(children: .combine)
-            .help("What the AI service charged for Emend's requests. OpenRouter reports the amount with every reply; with an Anthropic key it is worked out from list prices.")
+            .help("What the AI service charged for Emend's requests. OpenRouter reports the amount with every reply; with an Anthropic key it is worked out from list prices. Requests on your ChatGPT plan cost nothing extra: they count against the plan's allowance.")
         }
     }
 }
@@ -278,6 +322,16 @@ struct SpendSection: View {
             }
             if s.allTime.unpriced > 0 {
                 Text("\(s.allTime.unpriced) requests had no price (the service didn't report one) and are not in these totals.").font(.caption).foregroundStyle(.orange)
+            }
+            if s.allTime.planRequests > 0 {
+                LabeledContent("ChatGPT plan, this month") {
+                    HStack {
+                        Text(s.month.planLine ?? "No requests")
+                        Link("Manage usage", destination: URL(string: ChatGPTPlan.usageSettings)!)
+                    }
+                }
+                Text("Requests on your ChatGPT plan cost nothing extra and are not in the amounts above; \"worth\" is what a pay-per-token key would have been charged for them. They use the plan's allowance, and ChatGPT shows how much is left.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Toggle(isOn: $settings.showSpendInMenuBar) {
                 Text("Show this month's cost in the menu bar")

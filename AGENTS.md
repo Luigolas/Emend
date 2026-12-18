@@ -32,6 +32,7 @@ Details are in the "This fork" section of `docs/development.md`. In short:
 
 - The bundle identifier is `io.github.luigolas.emend` (`build.sh`, and `AppIdentity.swift` for bare binaries). Changing it, or the "Inkwell Signing" identity builds are signed with, makes macOS forget the Accessibility permission and the settings.
 - The Keychain service names stay `app.inkwell.mac.apikey` and `app.inkwell.mac.vault`: the owner's API key and history encryption key are stored under them.
+- The ChatGPT plan is used only through OpenAI's documented sign-in for open-source apps (`ChatGPTPlan.swift`). Never call ChatGPT's backend addresses, and never read another tool's saved sign-in (Codex, opencode).
 - Updates are off. Don't put a Sparkle feed back into `build.sh`: with upstream's feed the released app would install over this one.
 - `scripts/release.sh`, `scripts/appcast.py`, `scripts/deploy_site.sh`, `site/` and `brand/` are upstream's release and website machinery. They aren't used here; leave them alone unless asked.
 
@@ -41,5 +42,5 @@ This is the owner's own tool, shaped for how they write: short chat messages, in
 
 - **Change what needs changing.** Upstream's code can be rewritten, renamed or removed when that serves the owner. Being easy to merge with upstream is no longer a goal that limits a change. Upstream can still be merged (`git fetch upstream && git merge upstream/main`), and a conflict there is an accepted cost. Don't reformat or move code for no reason, though: that is churn here as anywhere.
 - **Red is for real mistakes, blue is for better wording.** The grammar pass stays strict (see the rule above). The blue suggestions are meant to make a sentence sound more natural and native without changing what it says, in small steps and not as whole-sentence rewrites; the Clarity kind is to be reworked into that.
-- **Cost stays visible.** Every paid request is counted in `Spend.swift` and shown in the menu bar. A new client, or a new kind of request, must report its usage through `Spend.record`. The yardstick is the price of a Grammarly subscription: a change that raises the monthly cost needs to say by how much.
+- **Cost stays visible.** Every paid request is counted in `Spend.swift` and shown in the menu bar. A new client, or a new kind of request, must report its usage through `Spend.record`. Requests on the owner's ChatGPT plan are reported too, marked as plan use: they are counted and valued at list price, and not added to the cost. The yardstick is the price of a Grammarly subscription: a change that raises the monthly cost needs to say by how much.
 - **The owner's own sentences are private.** They live in `local/`, which git ignores; the fork on GitHub is public. Tests and commit messages use invented sentences.

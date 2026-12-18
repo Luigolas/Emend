@@ -7,6 +7,7 @@ enum Snapshot {
     static func run(to dir: String) {
         let url = URL(fileURLWithPath: dir)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        if CommandLine.arguments.contains("--only-plan") { plan(to: url); print("Snapshots written to \(dir)"); return }
 
         let card = CardModel()
         card.issues = [
@@ -113,6 +114,7 @@ enum Snapshot {
             SettingsNav.shared.pane = pane
             render(SettingsView(), "settings-\(pane.rawValue)", url)
         }
+        plan(to: url)
         // Next-word suggestion as drawn over a text field
         for (name, bg, fg) in [("ghost-light", NSColor.white, NSColor.black), ("ghost-dark", NSColor(white: 0.12, alpha: 1), NSColor.white)] {
             let typed = "Thanks so much for your help with the" as NSString
@@ -132,6 +134,27 @@ enum Snapshot {
             }
         }
         print("Snapshots written to \(dir)")
+    }
+
+    /// The ChatGPT plan: the sign-in in Settings → AI Engine, and plan use next to the paid cost. `--snapshot DIR
+    /// --only-plan` renders just these: they change no setting and read no key.
+    static func plan(to url: URL) {
+        for (name, state) in [("chatgpt-signed-out", ChatGPTAccount.State.signedOut), ("chatgpt-signing-in", .signingIn),
+                              ("chatgpt-signed-in", .signedIn(email: "you@example.com", plan: true)), ("chatgpt-no-plan", .signedIn(email: "you@example.com", plan: false)),
+                              ("chatgpt-failed", .failed(ChatGPTPlan.Failure.declined.localizedDescription))] {
+            ChatGPTAccount.shared.preview(state)
+            render(Form { Section("Provider") { ChatGPTSection() } }.formStyle(.grouped).frame(width: 560).background(Color(nsColor: .windowBackgroundColor)), name, url)
+        }
+        ChatGPTAccount.shared.preview(nil)
+        let realBook = Spend.shared.book
+        var planBook = SpendBook()
+        let today = SpendBook.day(Date())
+        planBook.add(Usage(input: 900, output: 100, cost: 0.42), kind: .check, on: today)
+        for _ in 0..<1240 { planBook.add(Usage(input: 1300, output: 180, cost: 0.00022, plan: true), kind: .check, on: today) }
+        Spend.shared.preview(planBook)
+        render(SpendPanel().frame(width: 300).padding(10).background(Color(nsColor: .windowBackgroundColor)), "spend-with-plan", url)
+        render(Form { SpendSection() }.formStyle(.grouped).frame(width: 560).background(Color(nsColor: .windowBackgroundColor)), "spend-section-with-plan", url)
+        Spend.shared.preview(realBook)
     }
 
     private static func render<V: View>(_ view: V, _ name: String, _ dir: URL) {
