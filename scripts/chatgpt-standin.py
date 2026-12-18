@@ -104,6 +104,7 @@ class H(BaseHTTPRequestHandler):
                 if f.get("refresh_token") not in S["refresh"] and not (S["exchanges"] == 1 and f.get("refresh_token", "").startswith("rt-")):
                     return self.send(400, {"error": "invalid_grant"})
                 if "scope" in f: st["tokenErrors"].append("scope sent on renewal")
+                st["renewals"] = st.get("renewals", 0) + 1; time.sleep(0.3)
                 return self.send(200, self.tokens("oaiapp_standin", "", "ok", 3600))
             return self.send(400, {"error": "unsupported_grant_type"})
         if u.path == "/revoke":

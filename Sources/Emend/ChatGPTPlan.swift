@@ -252,13 +252,33 @@ enum ChatGPTPlan {
     static func current() async throws -> Credentials { try await renewing.current() }
 
     private actor Renewer {
+        /// The renewal under way. An actor lets a second caller in while the first waits for the service, so
+        /// without this both would renew, and the second would wait for ever on the lock the first one holds.
+        private var underWay: Task<Credentials, Error>?
+
         func current() async throws -> Credentials {
             guard let c = ChatGPTPlan.load() else { throw Failure.notSignedIn }
             if c.expiresAt.timeIntervalSinceNow > 120 { return c }
+            if let underWay { return try await underWay.value }
+            let renewal = Task { try await Renewer.renew() }
+            underWay = renewal
+            defer { underWay = nil }
+            return try await renewal.value
+        }
+
+        private static func renew() async throws -> Credentials {
             // The renewal token changes with every use: a test run and the app must not both spend the same one.
+            // The lock is asked for without waiting in it, so no thread is ever held by another process's renewal.
             let lock = open(ChatGPTPlan.folder.appendingPathComponent("renew.lock").path, O_CREAT | O_RDWR, 0o600)
             defer { if lock >= 0 { flock(lock, LOCK_UN); close(lock) } }
-            if lock >= 0 { flock(lock, LOCK_EX) }
+            if lock >= 0 {
+                var tries = 0
+                while flock(lock, LOCK_EX | LOCK_NB) != 0 {
+                    tries += 1
+                    if tries > 150 { throw Failure.service(0, "another renewal didn't finish") }
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
             guard var now = ChatGPTPlan.load() else { throw Failure.notSignedIn }
             if now.expiresAt.timeIntervalSinceNow > 120 { return now }
             do {
@@ -699,6 +719,18 @@ extension ChatGPTPlan {
         check((seen["hostIDs"] as? [String])?.first?.hasPrefix("urn:uuid:") == true, "a host ID is sent")
 
         // The stand-in's first token is nearly expired: the next use has to renew it, and renewal tokens rotate.
+        // Several requests find it expiring at once, as a check and a suggestion do in the app: one renewal, and
+        // none of them left waiting for another.
+        let together = await withTaskGroup(of: Bool.self) { group -> Int in
+            for _ in 0..<4 { group.addTask { (try? await current()) != nil } }
+            group.addTask { try? await Task.sleep(nanoseconds: 20_000_000_000); return false }
+            var good = 0
+            for await ok in group { if ok { good += 1 } else { break } }
+            group.cancelAll()
+            return good
+        }
+        let renewals = (await stats())["renewals"] as? Int
+        check(together == 4 && renewals == 1, "requests that find the token expiring together renew it once")
         let list = (try? await models()) ?? []
         check(list.map(\.slug) == ["standin-luna", "standin-big"], "models listed, hidden ones left out")
         let renewed = load()
