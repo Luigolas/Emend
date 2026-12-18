@@ -436,6 +436,24 @@ enum ChatRules {
         return own.filter { $0.spellCode.prefix(2) != checked.spellCode.prefix(2) }
     }
 
+    /// Whether the checked language is the writer's main one.
+    @MainActor static func isMain(_ checked: WritingLanguage) -> Bool {
+        (ownForTests?.first ?? AppSettings.shared.language).spellCode.prefix(2) == checked.spellCode.prefix(2)
+    }
+
+    /// A fix that takes a word of the writer's other language out of a message in their main one, or turns it into
+    /// a word of the main one: "así easy" → "así de fácil". In their own language they mix the other in on purpose.
+    /// A fix that keeps the word but for a letter or its accents is still a correction.
+    @MainActor static func translatesBorrowedWord(_ issue: Issue, checked: WritingLanguage) -> Bool {
+        guard isMain(checked) else { return false }
+        let core = { (w: String) in w.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+        let now = WordDiff.words(issue.replacement).map { core($0.word) }
+        return WordDiff.words(issue.original).contains { w in
+            let c = core(w.word)
+            return isBorrowed(w.word, checked: checked) && !now.contains { CheckPrompt.editDistance($0, c) <= 1 }
+        }
+    }
+
     /// Whether `word` is no word of the checked language but one of the writer's other language, typed with or
     /// without its accents: "autonomo" in an English message.
     @MainActor static func isBorrowed(_ word: String, checked: WritingLanguage, from others: [WritingLanguage]? = nil) -> Bool {
@@ -559,6 +577,12 @@ extension AppSettings {
     /// Settings. The grammar prompt uses it to read an odd phrase as a literal translation.
     /// Only for the writer's own second language, when one is set: a text detected as a third language may be a
     /// misreading of the first, and the hint would then call the writer's own wording a mistake.
+    /// The writer's other language, when the text being checked is in their main one.
+    func mixedLanguageName(checking: WritingLanguage) -> String? {
+        guard !otherLanguageCode.isEmpty, language.code.prefix(2) == checking.code.prefix(2), otherLanguageCode.prefix(2) != checking.code.prefix(2) else { return nil }
+        return WritingLanguage.find(otherLanguageCode).name
+    }
+
     func firstLanguageName(checking: WritingLanguage) -> String? {
         let base = checking.code.prefix(2)
         guard language.code.prefix(2) != base, otherLanguageCode.isEmpty || otherLanguageCode.prefix(2) == base else { return nil }

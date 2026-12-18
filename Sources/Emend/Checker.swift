@@ -405,8 +405,10 @@ enum CorrectPrompt {
     ]
 
     /// `firstLanguage`: the writer's own language when the text is in another one. Nil leaves the prompt without it.
-    static func system(languageName: String, dictionary: [String] = [], preferences: String = "", firstLanguage: String? = nil) -> String {
+    /// `mixes`: the writer's other language when the text is in their main one: its words are mixed in on purpose.
+    static func system(languageName: String, dictionary: [String] = [], preferences: String = "", firstLanguage: String? = nil, mixes: String? = nil) -> String {
         let prefs = preferences.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mixed = mixes.map { "\n- The writer mixes \($0) words into their \(languageName) on purpose. Leave every \($0) word exactly as it is: never translate it and never swap it for a \(languageName) word." } ?? ""
         let hint = firstLanguage.map { " The writer's first language is \($0): look for the mistakes its speakers typically make in \(languageName)." } ?? ""
         let carried = firstLanguage.map { "\n- A phrase carried over word for word from \($0) is a mistake: give it the usual wording and change only those words."
             + "\n- So is \($0) word order or article use where \(languageName) has another: put the word where a native speaker puts it (an adverb such as only, really, also, always or already goes before what it is about: \"it is a detail only\" → \"it is only a detail\"), or add or drop the article, and keep every other word as it is. A sentence that already reads like a native speaker's stays as it is."
@@ -419,7 +421,7 @@ enum CorrectPrompt {
         Rules:
         - Change as few words as possible. Keep the writer's own words, meaning, tone and style.
         - Most sentences have no mistakes. Return a correct sentence exactly as it was given, character for character.
-        - Never swap a correct word for a synonym. Never rephrase, shorten, lengthen or "improve" a sentence.\(carried)
+        - Never swap a correct word for a synonym. Never rephrase, shorten, lengthen or "improve" a sentence.\(carried)\(mixed)
         - Keep names, numbers, links, code, emoji and slang as they are. Only give a name (a person, place, product, brand or language) its capital letter when it was typed without one: "i use grammarly" → "I use Grammarly". A word you don't recognise is probably a name: never turn it into another word.\(dictionary.isEmpty ? "" : "\n- These words are correct, never change them: " + dictionary.prefix(200).joined(separator: ", ") + ".")
         - A statement that ends in a short question asking the reader to confirm it (right? no? correct? isn't it?) takes a comma before that question: "so I can print it right?" → "so I can print it, right?". Not when the word belongs to the sentence itself: "Did I set it right?" stays.
         - Don't add a full stop at the end of a sentence that has none: the writer may still be typing.\(prefs.isEmpty ? "" : "\n- The writer's standing preferences (follow the ones about spelling, grammar or punctuation; ignore the rest): " + String(prefs.prefix(300)))
@@ -821,13 +823,12 @@ final class Checker: ObservableObject {
     /// Natural-wording suggestions per sentence (`NaturalPrompt`): blue, a phrase each.
     private var naturalCache: [String: [LocalIssue]] = [:]
 
-    /// Whether the natural-wording pass runs for the language being checked. It is for the languages the writer
-    /// didn't grow up with: in their own they already write the way they mean to.
+    /// Whether the natural-wording pass runs: switched on, and not for a language written without spaces (the
+    /// suggestions are cut out word by word).
     var asksNatural: Bool {
         if let forced = Checker.naturalForTests { return forced }
         let s = AppSettings.shared
-        guard s.fluency, !s.disabledKinds.contains(.clarity), !language.isSpaceless else { return false }
-        return s.otherLanguageCode.isEmpty || language.code.prefix(2) != s.language.code.prefix(2)
+        return s.fluency && !s.disabledKinds.contains(.clarity) && !language.isSpaceless
     }
     private var inFlight = Set<String>()
     private var requesting = false
@@ -1081,6 +1082,7 @@ final class Checker: ObservableObject {
         }
         let borrowedGuess = { (sp: Issue) -> Bool in aiReads && ChatRules.widerFixes && ChatRules.isBorrowedGuess(sp, checked: self.language) }
         ai.removeAll { ChatRules.changesTerm($0.original, $0.replacement, forms) || (!$0.kind.isSentenceLevel && dict.contains($0.original.lowercased())) }
+        if ChatRules.widerFixes { ai.removeAll { ChatRules.translatesBorrowedWord($0, checked: language) } }
         let spellAll = TextTools.spelling(text, language: language.spellCode, ignored: dict)
         // A spelling fix should be the closest real word: "improveing" → "improving" (spell checker) beats
         // "improve" (a small model). The AI keeps fixes that change more than spelling.
@@ -1219,7 +1221,7 @@ final class Checker: ObservableObject {
         let system = switch pass {
         case .tone: CheckPrompt.system(options)
         case .natural: NaturalPrompt.system(languageName: language.name, firstLanguage: first, dictionary: terms)
-        case .grammar: CorrectPrompt.system(languageName: language.name, dictionary: terms, preferences: s.customInstructions, firstLanguage: first)
+        case .grammar: CorrectPrompt.system(languageName: language.name, dictionary: terms, preferences: s.customInstructions, firstLanguage: first, mixes: s.mixedLanguageName(checking: language))
         }
         let spaceless = language.isSpaceless
         WordDiff.language = language

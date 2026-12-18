@@ -243,6 +243,10 @@ enum SelfTest {
                 check(ChatRules.isBorrowedGuess(guess("easy", "esa"), checked: es) && ChatRules.isFarBorrowedGuess(guess("easy", "esa"), checked: es)
                       && !ChatRules.isFarBorrowedGuess(guess("hacr", "hacer"), checked: es),
                       "terms: a guess that turns a short word of the other language into an unrelated word is never shown")
+                let swap = { (w: String, r: String) in Issue(range: NSRange(location: 0, length: (w as NSString).length), kind: .grammar, original: w, replacement: r, explanation: "") }
+                check(ChatRules.translatesBorrowedWord(swap("easy.", "de fácil."), checked: es) && !ChatRules.translatesBorrowedWord(swap("easy", "easy,"), checked: es)
+                      && !ChatRules.translatesBorrowedWord(swap("posible", "possible"), checked: en) && !ChatRules.translatesBorrowedWord(swap("precio", "price"), checked: en),
+                      "terms: in the writer's main language a word of their other one is never translated")
                 check(!ChatRules.isFarBorrowedGuess(guess("posible", "possible"), checked: en) && !ChatRules.isFarBorrowedGuess(guess("diferente", "different"), checked: en),
                       "terms: a guess a letter or so away from such a word is still left to the model")
                 ChatRules.ownForTests = nil
@@ -366,6 +370,48 @@ enum SelfTest {
                   && planSum.month.planLine == "2 requests · worth about $0.60" && sum.month.planLine == nil
                   && oldBook?.days["2026-12-17"]?["test"]?.requests == 19 && oldBook?.days["2026-12-17"]?["test"]?.cost == 0.0045 && again == planBook,
                   "cost: requests on the ChatGPT plan are counted and valued but not charged, and totals saved before still read")
+            // The Costs pane: a period taken apart by day, kind, and service and model.
+            var costs = SpendBook()
+            let paidUse = Usage(input: 1000, output: 100, cost: 0.0002, source: "openrouter:anthropic/claude-haiku-5.5", seconds: 1.0)
+            let planUse = Usage(input: 1200, output: 200, cost: 0.0003, plan: true, source: "chatgpt:gpt-6-luna", seconds: 2.0)
+            for _ in 0..<3 { costs.add(planUse, kind: .check, on: "2026-12-20") }
+            costs.add(planUse, kind: .wording, on: "2026-12-20")
+            costs.add(paidUse, kind: .check, on: "2026-12-20"); costs.add(paidUse, kind: .test, on: "2026-12-19")
+            costs.add(paidUse, kind: .check, on: "2026-12-12"); costs.add(paidUse, kind: .check, on: "2026-11-30")
+            var before = SpendEntry()
+            before.add(Usage(input: 500, output: 50, cost: 0.0001))
+            costs.days["2026-12-18", default: [:]]["check"] = before
+            let today = costs.report(.today, now: noon, calendar: cal), week = costs.report(.week, now: noon, calendar: cal)
+            let month = costs.report(.month, now: noon, calendar: cal), noTests = costs.report(.week, tests: false, now: noon, calendar: cal)
+            let last = costs.report(.lastMonth, now: noon, calendar: cal), all = costs.report(.all, now: noon, calendar: cal)
+            let luna = week.sources.first { $0.id == "chatgpt:gpt-6-luna" }?.entry, haiku = week.sources.first { $0.id.hasPrefix("openrouter:") }?.entry
+            check(today.total.requests == 5 && today.total.planRequests == 4 && today.total.paidRequests == 1 && abs(today.total.cost - 0.0002) < 1e-9
+                  && abs(today.total.planValue - 0.0012) < 1e-9 && today.days.count == 1 && today.previous.requests == 1
+                  && week.days.count == 7 && week.days.first?.id == "2026-12-14" && week.days.last?.id == "2026-12-20" && week.total.requests == 7
+                  && week.previous.requests == 1 && noTests.total.requests == 6 && !noTests.kinds.contains { $0.id == "test" }
+                  && week.kinds.first?.id == "check" && week.kinds.first?.entry.requests == 5 && week.kinds.contains { $0.id == "wording" && $0.entry.planRequests == 1 }
+                  && luna?.requests == 4 && luna?.timed == 4 && abs((luna?.seconds ?? 0) - 8) < 1e-9 && haiku?.requests == 2 && abs((haiku?.cost ?? 0) - 0.0004) < 1e-9
+                  && week.sources.contains { $0.id == "" && $0.entry.requests == 1 }
+                  && month.days.count == 20 && month.total.requests == 8 && month.previous.requests == 1 && last.days.count == 30 && last.total.requests == 1
+                  && all.days.first?.id == "2026-11-30" && all.days.count == 21 && all.total.requests == 9 && all.previous.requests == 0,
+                  "costs: a period is taken apart by day, by kind and by service and model, with the period before it, and test runs can be left out")
+            let sheet = costs.csv().split(separator: "\n").map(String.init)
+            check(sheet.count == 8 && sheet[0].hasPrefix("day,kind,service,model,requests,paid_requests,plan_requests")
+                  && sheet.contains("2026-12-20,check,chatgpt,gpt-6-luna,3,0,3,3600,600,0.000000,0.000900,0,6.0,3")
+                  && sheet.contains("2026-12-20,check,openrouter,anthropic/claude-haiku-5.5,1,1,0,1000,100,0.000200,0.000000,0,1.0,1")
+                  && sheet.contains("2026-12-18,check,,,1,1,0,500,50,0.000100,0.000000,0,0.0,0")
+                  && costs.summary(now: noon, calendar: cal).kinds[.check]?.requests == 6
+                  && SpendBook.parts("check@openrouter:a/b") == ("check", "openrouter:a/b") && SpendBook.parts("check") == ("check", "")
+                  && Spend.sourceName("openrouter:anthropic/claude-haiku-5.5") == ("OpenRouter", "anthropic/claude-haiku-5.5") && Spend.sourceName("").service == "Not recorded"
+                  && Spend.fine(0.00014) == "$0.00014" && Spend.fine(0.0042) == "$0.0042" && Spend.fine(0.25) == "$0.25" && Spend.thousands(985_000) == "985k" && Spend.thousands(9800) == "9.8k",
+                  "costs: the export has a line per day, kind, service and model, and the menu bar totals still add up by kind")
+            // The ChatGPT plan stepping aside for a paid key: which errors, and which key.
+            let keys = ["openrouter": ModelChoice(check: "anthropic/claude-haiku-5.5", chat: ""), "anthropic": ModelChoice(check: "claude-haiku-5-5", chat: "claude-sonnet-5-5")]
+            check(PlanFallback.target(keys)?.provider == .openrouter && PlanFallback.target(keys)?.chat == "anthropic/claude-haiku-5.5"
+                  && PlanFallback.target(["anthropic": keys["anthropic"]!])?.chat == "claude-sonnet-5-5" && PlanFallback.target(["chatgpt": ModelChoice(check: "gpt-6-luna", chat: "")]) == nil
+                  && PlanFallback.reason(AIError.planLimit) == "usage limit reached" && PlanFallback.reason(AIError.signIn) == "sign-in needed"
+                  && PlanFallback.reason(AIError.http(503, "")) == "service not available" && PlanFallback.reason(AIError.http(400, "")) == nil,
+                  "plan: a paid key steps in when the plan can't answer, and not when the request itself was wrong")
             // Signing in with ChatGPT: the pieces that need no network.
             let authURL = ChatGPTPlan.authorizeURL(clientID: nil, hostID: "urn:uuid:1", redirect: "http://127.0.0.1:1455/auth/callback", state: "s+1", nonce: "n", challenge: "c")
             let authItems = Dictionary(uniqueKeysWithValues: (URLComponents(url: authURL, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })

@@ -166,7 +166,23 @@ enum Snapshot {
         for _ in 0..<1240 { planBook.add(Usage(input: 1300, output: 180, cost: 0.00022, plan: true), kind: .check, on: today) }
         Spend.shared.preview(planBook)
         render(SpendPanel().frame(width: 300).padding(10).background(Color(nsColor: .windowBackgroundColor)), "spend-with-plan", url)
-        render(Form { SpendSection() }.formStyle(.grouped).frame(width: 560).background(Color(nsColor: .windowBackgroundColor)), "spend-section-with-plan", url)
+        // Three weeks of use for the Costs pane: mostly the plan, a paid key before it and on two days after.
+        var month = SpendBook()
+        let calendar = Calendar.current
+        for back in 0..<21 {
+            guard let date = calendar.date(byAdding: .day, value: -back, to: Date()) else { continue }
+            let day = SpendBook.day(date)
+            let busy = 20 + (back * 37) % 60
+            let paid = back > 13 || back == 4 || back == 5
+            for i in 0..<busy {
+                let kind: SpendKind = i % 9 == 0 ? .wording : i % 14 == 0 ? .complete : i % 31 == 0 ? .chat : .check
+                month.add(paid ? Usage(input: 1250, output: 140, cost: 0.000195, source: "openrouter:anthropic/claude-haiku-5.5", seconds: 1.0)
+                               : Usage(input: 1300, output: 160, cost: 0.00021, plan: true, source: "chatgpt:gpt-6-luna", seconds: 1.6), kind: kind, on: day)
+            }
+        }
+        month.add(Usage(input: 9000, output: 800, cost: 0.004), kind: .test, on: SpendBook.day(Date()))
+        Spend.shared.preview(month, showing: true)
+        render(CostsPane().formStyle(.grouped).frame(width: 640, height: 1180).background(Color(nsColor: .windowBackgroundColor)), "costs", url)
         Spend.shared.preview(realBook)
     }
 

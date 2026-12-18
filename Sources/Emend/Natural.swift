@@ -151,7 +151,7 @@ enum NaturalSet {
             let hint = settings.firstLanguageName(checking: language)
             let terms = ChatRules.terms(in: c.text, checked: language).sorted() + settings.dictionary
             WordDiff.language = language
-            let grammar = await RealSet.ask(byID, system: CorrectPrompt.system(languageName: language.name, dictionary: terms, preferences: settings.customInstructions, firstLanguage: hint),
+            let grammar = await RealSet.ask(byID, system: CorrectPrompt.system(languageName: language.name, dictionary: terms, preferences: settings.customInstructions, firstLanguage: hint, mixes: settings.mixedLanguageName(checking: language)),
                                             schema: CorrectPrompt.schema, client: client)
             let long = byID.filter { WordDiff.words($0.value).count >= 5 }
             let natural = long.isEmpty ? RealSet.Reply() : await RealSet.ask(long, system: NaturalPrompt.system(languageName: language.name, firstLanguage: hint, dictionary: terms),
@@ -172,7 +172,7 @@ enum NaturalSet {
             print("\n\(n + 1). wrote    \(c.text)")
             if c.want != c.text { print("   could be \(c.want)") }
             if let e = grammar.error ?? natural.error { print("   ERROR    \(e)") }
-            print("   language \(language.name)\(checker.asksNatural ? "" : " (no natural-wording pass for this language)")")
+            print("   language \(language.name)")
             if !red.isEmpty { print("   red      " + red.map { "\($0.original) → \($0.replacement)" }.joined(separator: "  |  ")) }
             print("   blue     " + (blue.isEmpty ? "(nothing)" : blue.map { "\($0.original) → \($0.replacement)" }.joined(separator: "  |  ")))
             print(String(format: "   model    %.1fs  %@", natural.seconds, natural.text))

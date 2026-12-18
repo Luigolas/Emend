@@ -20,7 +20,7 @@ enum GrammarService {
         let tooSmall = s.engine == .local && (ModelStore.shared.model(s.localModelID).map { !$0.checksGrammar } ?? false)
         if !tooSmall, let client = try? AI.client() {
             let size = s.engine == .cloud && !s.provider.isLocal ? 20 : 4
-            let system = CorrectPrompt.system(languageName: language.name, dictionary: ChatRules.terms(in: text, checked: language).sorted() + s.dictionary, preferences: s.customInstructions)
+            let system = CorrectPrompt.system(languageName: language.name, dictionary: ChatRules.terms(in: text, checked: language).sorted() + s.dictionary, preferences: s.customInstructions, mixes: s.mixedLanguageName(checking: language))
             for start in stride(from: 0, to: sentences.count, by: size) {
                 let batch = Array(sentences[start..<min(start + size, sentences.count)])
                 var byID: [Int: String] = [:]

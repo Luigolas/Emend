@@ -14,6 +14,10 @@ struct Usage: Equatable {
     /// Paid for by a subscription (the ChatGPT plan): nothing is charged, and `cost` is what a pay-per-token key
     /// would have been charged for it.
     var plan = false
+    /// Who answered: "openrouter:anthropic/claude-haiku-5.5", "chatgpt:gpt-6-luna". Empty when not known.
+    var source = ""
+    /// How long the request took.
+    var seconds = 0.0
 
     /// OpenAI-compatible reply (OpenRouter, OpenAI). OpenRouter adds "cost", the amount it charged.
     static func openAI(_ json: [String: Any], model: String) -> Usage? {
@@ -69,6 +73,9 @@ struct SpendEntry: Codable, Equatable {
     var planRequests = 0
     /// What those would have cost with a pay-per-token key, where the model's list price is known.
     var planValue = 0.0
+    /// The time the requests took, added up (counted since the service and model are: `timed` of them).
+    var seconds = 0.0
+    var timed = 0
 
     init() {}
 
@@ -82,17 +89,25 @@ struct SpendEntry: Codable, Equatable {
         unpriced = try c.decodeIfPresent(Int.self, forKey: .unpriced) ?? 0
         planRequests = try c.decodeIfPresent(Int.self, forKey: .planRequests) ?? 0
         planValue = try c.decodeIfPresent(Double.self, forKey: .planValue) ?? 0
+        seconds = try c.decodeIfPresent(Double.self, forKey: .seconds) ?? 0
+        timed = try c.decodeIfPresent(Int.self, forKey: .timed) ?? 0
     }
+
+    /// Requests that were charged for (or had no known price), as opposed to those a plan paid for.
+    var paidRequests: Int { requests - planRequests }
+    var tokens: Int { input + output }
 
     mutating func add(_ u: Usage) {
         requests += 1; input += u.input; output += u.output
         if u.plan { planRequests += 1; planValue += u.cost ?? 0 }
         else if let c = u.cost { cost += c } else { unpriced += 1 }
+        if u.seconds > 0 { seconds += u.seconds; timed += 1 }
     }
 
     mutating func add(_ o: SpendEntry) {
         requests += o.requests; input += o.input; output += o.output; cost += o.cost; unpriced += o.unpriced
         planRequests += o.planRequests; planValue += o.planValue
+        seconds += o.seconds; timed += o.timed
     }
 
     /// "1,240 requests · worth about $0.31": what the plan paid for, and what a pay-per-token key would have been
@@ -143,10 +158,134 @@ struct SpendSummary: Equatable {
     var since: String?
 }
 
-/// Every day's totals by kind of request.
+/// The stretch of time the Costs pane shows.
+enum SpendPeriod: String, CaseIterable, Identifiable {
+    case today, week, month, lastMonth, all
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .today: "Today"
+        case .week: "7 days"
+        case .month: "This month"
+        case .lastMonth: "Last month"
+        case .all: "All time"
+        }
+    }
+    /// What the period before is called, for the comparison under a figure.
+    var before: String? {
+        switch self {
+        case .today: "yesterday"
+        case .week: "the 7 days before"
+        case .month: "last month"
+        case .lastMonth: "the month before"
+        case .all: nil
+        }
+    }
+}
+
+/// One period, taken apart every way the Costs pane shows it.
+struct SpendReport: Equatable {
+    struct Row: Equatable, Identifiable {
+        var id: String
+        var entry: SpendEntry
+    }
+    var total = SpendEntry()
+    /// The period before this one. Empty for all time.
+    var previous = SpendEntry()
+    /// By kind of request (`SpendKind` raw values), most requests first.
+    var kinds: [Row] = []
+    /// By service and model ("openrouter:anthropic/claude-haiku-5.5"; "" for requests from before that was kept).
+    var sources: [Row] = []
+    /// Every day of the period, oldest first, days without requests included.
+    var days: [Row] = []
+}
+
+/// Every day's totals by kind of request, and since the Costs pane by service and model too.
 struct SpendBook: Codable, Equatable {
-    /// "2026-12-17" → kind → totals.
+    /// "2026-12-17" → "check@openrouter:anthropic/claude-haiku-5.5" → totals. Older entries have the kind alone.
     var days: [String: [String: SpendEntry]] = [:]
+
+    /// The kind and the source of a key of `days`.
+    static func parts(_ key: String) -> (kind: String, source: String) {
+        guard let at = key.firstIndex(of: "@") else { return (key, "") }
+        return (String(key[..<at]), String(key[key.index(after: at)...]))
+    }
+
+    /// The days of a period as "yyyy-MM-dd", oldest first. For all time: from the first day anything was counted.
+    func span(_ period: SpendPeriod, now: Date = Date(), calendar: Calendar = .current) -> [String] {
+        let today = calendar.startOfDay(for: now)
+        func run(from: Date, to: Date) -> [String] {
+            var out: [String] = [], d = from
+            while d <= to, out.count < 800 { out.append(Self.day(d, calendar)); d = calendar.date(byAdding: .day, value: 1, to: d) ?? to.addingTimeInterval(86_400) }
+            return out
+        }
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: today)) ?? today
+        switch period {
+        case .today: return [Self.day(today, calendar)]
+        case .week: return run(from: calendar.date(byAdding: .day, value: -6, to: today) ?? today, to: today)
+        case .month: return run(from: monthStart, to: today)
+        case .lastMonth:
+            let start = calendar.date(byAdding: .month, value: -1, to: monthStart) ?? monthStart
+            return run(from: start, to: calendar.date(byAdding: .day, value: -1, to: monthStart) ?? start)
+        case .all:
+            let formatter = DateFormatter()
+            formatter.calendar = calendar; formatter.timeZone = calendar.timeZone; formatter.dateFormat = "yyyy-MM-dd"
+            guard let first = days.keys.min().flatMap({ formatter.date(from: $0) }) else { return [Self.day(today, calendar)] }
+            return run(from: calendar.startOfDay(for: first), to: today)
+        }
+    }
+
+    /// The days of the period before `period`, for the comparison.
+    private func spanBefore(_ period: SpendPeriod, now: Date, calendar: Calendar) -> [String] {
+        let today = calendar.startOfDay(for: now)
+        switch period {
+        case .today: return span(.today, now: calendar.date(byAdding: .day, value: -1, to: today) ?? today, calendar: calendar)
+        case .week: return span(.week, now: calendar.date(byAdding: .day, value: -7, to: today) ?? today, calendar: calendar)
+        case .month: return span(.lastMonth, now: now, calendar: calendar)
+        case .lastMonth: return span(.lastMonth, now: calendar.date(byAdding: .month, value: -1, to: today) ?? today, calendar: calendar)
+        case .all: return []
+        }
+    }
+
+    /// `tests`: whether the command-line test runs are counted in.
+    func report(_ period: SpendPeriod, tests: Bool = true, now: Date = Date(), calendar: Calendar = .current) -> SpendReport {
+        var r = SpendReport()
+        var kinds: [String: SpendEntry] = [:], sources: [String: SpendEntry] = [:]
+        let counted = { (key: String) in tests || Self.parts(key).kind != SpendKind.test.rawValue }
+        for day in span(period, now: now, calendar: calendar) {
+            var total = SpendEntry()
+            for (key, e) in days[day] ?? [:] where counted(key) {
+                let p = Self.parts(key)
+                total.add(e)
+                kinds[p.kind, default: SpendEntry()].add(e)
+                sources[p.source, default: SpendEntry()].add(e)
+            }
+            r.total.add(total)
+            r.days.append(.init(id: day, entry: total))
+        }
+        for day in spanBefore(period, now: now, calendar: calendar) { for (key, e) in days[day] ?? [:] where counted(key) { r.previous.add(e) } }
+        let ordered = { (d: [String: SpendEntry]) in d.map { SpendReport.Row(id: $0.key, entry: $0.value) }.sorted { ($0.entry.requests, $0.id) > ($1.entry.requests, $1.id) } }
+        r.kinds = ordered(kinds)
+        r.sources = ordered(sources)
+        return r
+    }
+
+    /// Everything that is kept, one line per day, kind, service and model: for a spreadsheet.
+    func csv() -> String {
+        var lines = ["day,kind,service,model,requests,paid_requests,plan_requests,input_tokens,output_tokens,charged_usd,plan_worth_usd,requests_without_price,seconds,timed_requests"]
+        for day in days.keys.sorted() {
+            for key in (days[day] ?? [:]).keys.sorted() {
+                guard let e = days[day]?[key] else { continue }
+                let p = Self.parts(key)
+                let service = p.source.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+                let model = p.source.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+                let quoted = { (s: String) in s.contains(",") || s.contains("\"") ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s }
+                lines.append([day, p.kind, quoted(service), quoted(model), "\(e.requests)", "\(e.paidRequests)", "\(e.planRequests)", "\(e.input)", "\(e.output)",
+                              String(format: "%.6f", e.cost), String(format: "%.6f", e.planValue), "\(e.unpriced)", String(format: "%.1f", e.seconds), "\(e.timed)"].joined(separator: ","))
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
 
     static func day(_ date: Date, _ calendar: Calendar = .current) -> String {
         let c = calendar.dateComponents([.year, .month, .day], from: date)
@@ -154,7 +293,7 @@ struct SpendBook: Codable, Equatable {
     }
 
     mutating func add(_ u: Usage, kind: SpendKind, on day: String) {
-        days[day, default: [:]][kind.rawValue, default: SpendEntry()].add(u)
+        days[day, default: [:]][u.source.isEmpty ? kind.rawValue : kind.rawValue + "@" + u.source, default: SpendEntry()].add(u)
         // A little over a year is kept.
         if days.count > 400 { for old in days.keys.sorted().prefix(days.count - 400) { days[old] = nil } }
     }
@@ -171,7 +310,7 @@ struct SpendBook: Codable, Equatable {
                 if day.hasPrefix(last) { s.lastMonth.add(e) }
                 if day.hasPrefix(month) {
                     s.month.add(e)
-                    if let k = SpendKind(rawValue: kind) { s.kinds[k, default: SpendEntry()].add(e) }
+                    if let k = SpendKind(rawValue: Self.parts(kind).kind) { s.kinds[k, default: SpendEntry()].add(e) }
                 }
             }
         }
@@ -204,8 +343,12 @@ final class Spend: ObservableObject {
     }
 
     /// Called by the clients after every reply from a paid service, from any thread.
-    static func record(_ usage: Usage?, purpose: AIPurpose) {
-        guard let usage, usage.input + usage.output > 0 else { return }
+    /// `source`: the service and model that answered ("openrouter:anthropic/claude-haiku-5.5"); `started`: when the
+    /// request was sent.
+    static func record(_ usage: Usage?, purpose: AIPurpose, source: String = "", started: Date? = nil) {
+        guard var usage, usage.input + usage.output > 0 else { return }
+        if usage.source.isEmpty { usage.source = source }
+        if let started, usage.seconds == 0 { usage.seconds = Date().timeIntervalSince(started) }
         shared.add(usage, kind: isTestRun ? .test : SpendKind(purpose))
     }
 
@@ -231,11 +374,13 @@ final class Spend: ObservableObject {
         return after.allTime.requests == before.requests + 1
     }
 
-    /// For `--snapshot`: shows totals without writing them.
-    func preview(_ sample: SpendBook) { book = sample }
+    /// For `--snapshot`: shows totals without writing them. `showing` keeps a pane from reading the real ones back.
+    func preview(_ sample: SpendBook, showing: Bool = false) { previewing = showing; book = sample }
+    private var previewing = false
 
     /// Picks up what another process (a test run) wrote.
     func reload() {
+        guard !previewing else { return }
         queue.async {
             let book = self.read()
             DispatchQueue.main.async { if book != self.book { self.book = book } }
@@ -286,6 +431,10 @@ struct SpendPanel: View {
                     Text("\(s.month.unpriced) requests had no price and are not in the total.")
                         .font(.system(size: 10.5)).foregroundStyle(.orange)
                 }
+                if let why = PlanFallback.notice {
+                    Text("ChatGPT plan: \(why). Using your pay-per-token key, which is charged.")
+                        .font(.system(size: 10.5)).foregroundStyle(.orange).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
                 if let plan = s.month.planLine {
                     HStack(spacing: 6) {
                         Text("ChatGPT plan: " + plan).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
@@ -297,52 +446,10 @@ struct SpendPanel: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+            .onTapGesture { AppDelegate.shared?.showSettings(.costs) }
             .accessibilityElement(children: .combine)
             .help("What the AI service charged for Emend's requests. OpenRouter reports the amount with every reply; with an Anthropic key it is worked out from list prices. Requests on your ChatGPT plan cost nothing extra: they count against the plan's allowance.")
-        }
-    }
-}
-
-// MARK: - In Settings → Writing Stats
-
-struct SpendSection: View {
-    @ObservedObject var spend = Spend.shared
-    @ObservedObject var settings = AppSettings.shared
-    @Loc private var confirmReset = false
-
-    var body: some View {
-        let s = spend.book.summary()
-        Section("AI cost") {
-            LabeledContent("Today", value: Spend.money(s.today.cost))
-            LabeledContent("This month", value: Spend.money(s.month.cost) + (s.monthlyRate.map { "  (about \(Spend.money($0)) a month at this rate)" } ?? ""))
-            LabeledContent("Last month", value: Spend.money(s.lastMonth.cost))
-            LabeledContent(s.since.map { "Since \($0)" } ?? "In total", value: "\(Spend.money(s.allTime.cost)) · \(s.allTime.requests.formatted()) requests")
-            ForEach(SpendKind.allCases.filter { (s.kinds[$0]?.requests ?? 0) > 0 }, id: \.self) { k in
-                let e = s.kinds[k] ?? SpendEntry()
-                LabeledContent("This month: \(k.label.lowercased())", value: "\(Spend.money(e.cost)) · \(e.requests.formatted()) requests · \(((e.input + e.output) / 1000).formatted())k tokens")
-                    .foregroundStyle(.secondary)
-            }
-            if s.allTime.unpriced > 0 {
-                Text("\(s.allTime.unpriced) requests had no price (the service didn't report one) and are not in these totals.").font(.caption).foregroundStyle(.orange)
-            }
-            if s.allTime.planRequests > 0 {
-                LabeledContent("ChatGPT plan, this month") {
-                    HStack {
-                        Text(s.month.planLine ?? "No requests")
-                        Link("Manage usage", destination: URL(string: ChatGPTPlan.usageSettings)!)
-                    }
-                }
-                Text("Requests on your ChatGPT plan cost nothing extra and are not in the amounts above; \"worth\" is what a pay-per-token key would have been charged for them. They use the plan's allowance, and ChatGPT shows how much is left.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Toggle(isOn: $settings.showSpendInMenuBar) {
-                Text("Show this month's cost in the menu bar")
-                Text("The amount the AI service reported for Emend's requests, next to the icon.")
-            }
-            Button("Reset cost…", role: .destructive) { confirmReset = true }
-                .confirmationDialog("Delete the recorded AI cost?", isPresented: $confirmReset) {
-                    Button("Delete", role: .destructive) { spend.reset() }
-                } message: { Text("This can't be undone.") }
         }
     }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, writing, apps, prompts, privacy, ai, stats
+    case general, writing, apps, prompts, privacy, ai, stats, costs
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -12,6 +12,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .apps: "Apps & Websites"
         case .prompts: "Quick Prompts"
         case .stats: "Writing Stats"
+        case .costs: "Costs"
         case .privacy: "Dictionary & Privacy"
         case .ai: "AI Engine"
         }
@@ -23,6 +24,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .apps: "square.grid.2x2"
         case .prompts: "bookmark"
         case .stats: "chart.bar"
+        case .costs: "dollarsign.circle"
         case .privacy: "book.closed"
         case .ai: "cpu"
         }
@@ -34,6 +36,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .apps: .orange
         case .prompts: .pink
         case .stats: .teal
+        case .costs: .mint
         case .privacy: .green
         case .ai: .purple
         }
@@ -74,6 +77,7 @@ struct SettingsView: View {
                 case .apps: AppsPane()
                 case .prompts: PromptsPane()
                 case .stats: StatsPane()
+                case .costs: CostsPane()
                 case .privacy: PrivacyPane()
                 case .ai: AIPane()
                 }
@@ -300,7 +304,7 @@ struct WritingPane: View {
                 }
                 Toggle(isOn: $settings.fluency) {
                     Text("Suggest more natural wording")
-                    Text("Blue lines mark a phrase a native speaker would put differently, with the wording they would use. The meaning stays the same. Only in languages other than your main one. Off, Emend marks mistakes only.")
+                    Text("Blue lines mark a phrase a native speaker would put differently, with the wording they would use. The meaning stays the same. Off, Emend marks mistakes only.")
                 }
                 Toggle(isOn: $settings.toneCheck) {
                     Text("Check tone")

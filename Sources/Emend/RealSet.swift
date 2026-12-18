@@ -182,7 +182,7 @@ enum RealSet {
             let byID = numbered(c.text)
             let hint = settings.firstLanguageName(checking: language)
             func system(_ first: String?) -> String {
-                CorrectPrompt.system(languageName: language.name, dictionary: ChatRules.terms(in: c.text, checked: language).sorted() + settings.dictionary, preferences: settings.customInstructions, firstLanguage: first)
+                CorrectPrompt.system(languageName: language.name, dictionary: ChatRules.terms(in: c.text, checked: language).sorted() + settings.dictionary, preferences: settings.customInstructions, firstLanguage: first, mixes: settings.mixedLanguageName(checking: language))
             }
             var a = Reply(error: "no model"), b = a
             // The style pass, as `runAI` sends it once the grammar reply is in: sentences of five words or more.

@@ -128,6 +128,12 @@ struct ChatGPTSection: View {
                     }
                 }
             }
+            if let other = PlanFallback.target(settings.modelChoices) {
+                Toggle(isOn: $settings.planFallback) {
+                    Text("Use my \(other.provider.label) key when the plan can't answer")
+                    Text("At the plan's usage limit, when the sign-in has run out or ChatGPT is unavailable, checks go on with \(other.check). Those requests are charged and show in the menu bar cost.")
+                }
+            }
         }
         .onAppear { account.refresh() }
         .alert("You're using your ChatGPT plan", isPresented: $account.showNotice) {

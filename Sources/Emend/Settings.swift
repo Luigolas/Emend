@@ -244,8 +244,12 @@ final class AppSettings: ObservableObject {
     @Published var collectStats: Bool { didSet { save("collectStats", collectStats) } }
     /// This month's AI cost next to the menu bar icon (Spend.swift).
     @Published var showSpendInMenuBar: Bool { didSet { save("showSpendInMenuBar", showSpendInMenuBar) } }
+    /// Dollars a month the owner measures Emend's cost against: what the alternative, a subscription, would cost.
+    @Published var costYardstick: Double { didSet { save("costYardstick", costYardstick) } }
     /// The one-time "You're using your ChatGPT plan" notice has been read.
     @Published var chatGPTNoticeSeen: Bool { didSet { save("chatGPTNoticeSeen", chatGPTNoticeSeen) } }
+    /// When the ChatGPT plan can't answer, use the pay-per-token key the owner has set up (`PlanFallback`).
+    @Published var planFallback: Bool { didSet { save("planFallback", planFallback) } }
     /// Gray next-word suggestions after the cursor.
     @Published var autocomplete: Bool { didSet { save("autocomplete", autocomplete) } }
     /// Longest suggestion, in words (1, 2, 4, 7, 10 or 15).
@@ -374,7 +378,9 @@ final class AppSettings: ObservableObject {
         savedPrompts = load("savedPrompts", SavedPrompt.defaults)
         collectStats = load("collectStats", true)
         showSpendInMenuBar = load("showSpendInMenuBar", true)
+        costYardstick = load("costYardstick", 12)
         chatGPTNoticeSeen = load("chatGPTNoticeSeen", false)
+        planFallback = load("planFallback", true)
         autocomplete = load("autocomplete", true)
         // Older versions stored a length name instead of a word count.
         let oldLength = load("completionLength", CompletionLength.phrase)

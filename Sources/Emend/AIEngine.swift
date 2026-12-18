@@ -50,6 +50,7 @@ struct AnthropicClient: LLMClient {
     let chatModel: String
 
     func complete(system: String, messages: [ChatMessage], jsonSchema: [String: Any]?, purpose: AIPurpose) async throws -> String {
+        let started = Date()
         let model = purpose.isFast ? checkModel : chatModel
         var body: [String: Any] = [
             "model": model,
@@ -82,7 +83,7 @@ struct AnthropicClient: LLMClient {
             let msg = ((json?["error"] as? [String: Any])?["message"] as? String) ?? ""
             throw AIError.http(status, msg)
         }
-        Spend.record(.anthropic(json, model: model), purpose: purpose)
+        Spend.record(.anthropic(json, model: model), purpose: purpose, source: "anthropic:" + model, started: started)
         if json["stop_reason"] as? String == "refusal" { throw AIError.refused }
         let blocks = json["content"] as? [[String: Any]] ?? []
         let text = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
@@ -123,6 +124,7 @@ struct OpenAIClient: LLMClient {
     }
 
     private func send(_ body: [String: Any], _ purpose: AIPurpose) async throws -> String {
+        let started = Date()
         var req = URLRequest(url: URL(string: baseURL + "/chat/completions")!)
         req.httpMethod = "POST"
         req.timeoutInterval = (purpose.isFast ? 30 : 90) * timeoutScale
@@ -140,7 +142,10 @@ struct OpenAIClient: LLMClient {
             throw AIError.http(status, msg)
         }
         // A server with no key runs on this Mac (Ollama) and costs nothing.
-        if key != nil { Spend.record(.openAI(json, model: body["model"] as? String ?? ""), purpose: purpose) }
+        if key != nil {
+            let service = baseURL.contains("openrouter.ai") ? "openrouter" : baseURL.contains("api.openai.com") ? "openai" : URL(string: baseURL)?.host ?? "other"
+            Spend.record(.openAI(json, model: body["model"] as? String ?? ""), purpose: purpose, source: service + ":" + (body["model"] as? String ?? ""), started: started)
+        }
         let choice = (json["choices"] as? [[String: Any]])?.first
         guard let text = (choice?["message"] as? [String: Any])?["content"] as? String, !text.isEmpty else { throw AIError.badResponse }
         return text
@@ -178,6 +183,7 @@ struct GeminiClient: LLMClient {
     }
 
     private func send(_ model: String, _ body: [String: Any], _ purpose: AIPurpose) async throws -> String {
+        let started = Date()
         let path = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
         var req = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(path):generateContent")!)
         req.httpMethod = "POST"
@@ -193,7 +199,7 @@ struct GeminiClient: LLMClient {
             let msg = ((json?["error"] as? [String: Any])?["message"] as? String) ?? ""
             throw AIError.http(status, msg)
         }
-        Spend.record(.gemini(json), purpose: purpose)
+        Spend.record(.gemini(json), purpose: purpose, source: "gemini:" + model, started: started)
         let candidate = (json["candidates"] as? [[String: Any]])?.first
         if candidate?["finishReason"] as? String == "SAFETY" { throw AIError.refused }
         let parts = ((candidate?["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
@@ -355,20 +361,29 @@ enum AI {
                 return OpenAIClient(baseURL: base, key: nil, checkModel: s.checkModel, chatModel: s.chatModel, timeoutScale: 4)
             }
             if s.provider == .chatgpt {
-                guard ChatGPTPlan.load() != nil else { throw AIError.signIn }
-                guard !s.checkModel.isEmpty else { throw AIError.noModel }
-                return ChatGPTClient(checkModel: s.checkModel, chatModel: s.chatModel.isEmpty ? s.checkModel : s.chatModel)
+                let signedIn = ChatGPTPlan.load() != nil
+                let plan = signedIn && !s.checkModel.isEmpty ? ChatGPTClient(checkModel: s.checkModel, chatModel: s.chatModel.isEmpty ? s.checkModel : s.chatModel) : nil
+                // With a pay-per-token key set up as well, that key answers whenever the plan can't.
+                if s.planFallback, let other = PlanFallback.target(s.modelChoices) {
+                    return PlanWithFallback(plan: plan, paid: { Keychain.get(other.provider).flatMap { keyed(other.provider, key: $0, check: other.check, chat: other.chat) } })
+                }
+                guard signedIn else { throw AIError.signIn }
+                guard let plan else { throw AIError.noModel }
+                return plan
             }
-            guard let key = Keychain.get(s.provider) else { throw AIError.noKey }
-            switch s.provider {
-            case .anthropic: return AnthropicClient(key: key, checkModel: s.checkModel, chatModel: s.chatModel)
-            case .openai: return OpenAIClient(key: key, checkModel: s.checkModel, chatModel: s.chatModel)
-            case .gemini: return GeminiClient(key: key, checkModel: s.checkModel, chatModel: s.chatModel)
-            case .openrouter:
-                return OpenAIClient(baseURL: "https://openrouter.ai/api/v1", key: key, checkModel: s.checkModel, chatModel: s.chatModel,
-                                    extraHeaders: ["X-Title": "Emend"])
-            case .ollama, .chatgpt: throw AIError.noKey   // handled above
-            }
+            guard let key = Keychain.get(s.provider), let client = keyed(s.provider, key: key, check: s.checkModel, chat: s.chatModel) else { throw AIError.noKey }
+            return client
+        }
+    }
+
+    /// The client of a provider that is paid by the token, with a key.
+    nonisolated static func keyed(_ provider: Provider, key: String, check: String, chat: String) -> LLMClient? {
+        switch provider {
+        case .anthropic: AnthropicClient(key: key, checkModel: check, chatModel: chat)
+        case .openai: OpenAIClient(key: key, checkModel: check, chatModel: chat)
+        case .gemini: GeminiClient(key: key, checkModel: check, chatModel: chat)
+        case .openrouter: OpenAIClient(baseURL: "https://openrouter.ai/api/v1", key: key, checkModel: check, chatModel: chat, extraHeaders: ["X-Title": "Emend"])
+        case .ollama, .chatgpt: nil
         }
     }
 
@@ -395,7 +410,7 @@ enum AI {
         case .onDevice: return OnDevice.unavailableReason == nil
         case .local: return ModelStore.shared.model(s.localModelID).map { ModelStore.shared.installed.contains($0.id) } ?? false
         case .cloud:
-            if s.provider == .chatgpt { return ChatGPTPlan.load() != nil && !s.checkModel.isEmpty }
+            if s.provider == .chatgpt { return (ChatGPTPlan.load() != nil && !s.checkModel.isEmpty) || (s.planFallback && PlanFallback.target(s.modelChoices) != nil) }
             return s.provider.needsKey ? Keychain.get(s.provider) != nil : !s.checkModel.isEmpty
         }
     }

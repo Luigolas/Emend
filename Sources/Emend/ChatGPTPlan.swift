@@ -438,6 +438,89 @@ struct ResponseStream {
     }
 }
 
+// MARK: - When the plan can't answer
+
+/// The owner's pay-per-token key steps in when the plan can't answer: its usage limit is reached, the sign-in ran
+/// out, the account isn't let in, or the service is in trouble. Those requests are charged, and are counted and
+/// shown like any other paid request. A request the service refuses as wrong (400) is not passed on: that is a
+/// fault to see, not to pay around.
+enum PlanFallback {
+    /// The paid provider to use: one the owner has chosen models for. No keychain read here.
+    static func target(_ choices: [String: ModelChoice]) -> (provider: Provider, check: String, chat: String)? {
+        for p in [Provider.openrouter, .anthropic, .openai, .gemini] {
+            if let c = choices[p.rawValue], !c.check.isEmpty { return (p, c.check, c.chat.isEmpty ? c.check : c.chat) }
+        }
+        return nil
+    }
+
+    /// Why the plan couldn't answer, in a few words for the cost panel. Nil for an error the paid key shouldn't cover.
+    static func reason(_ error: Error) -> String? {
+        switch error {
+        case AIError.planLimit: return "usage limit reached"
+        case AIError.signIn: return "sign-in needed"
+        case AIError.http(let status, _) where status == 401 || status == 403: return "account not accepted"
+        case AIError.http(let status, _) where status == 429 || status >= 500: return "service not available"
+        case ChatGPTPlan.Failure.service: return "service not available"
+        default: return nil
+        }
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var until = Date.distantPast
+    nonisolated(unsafe) private static var why: String?
+
+    /// While true the plan isn't tried: after a usage limit asking again each time would only slow every check down.
+    static var resting: Bool { lock.lock(); defer { lock.unlock() }; return Date() < until }
+
+    /// For the cost panel: why paid requests are being made in place of plan ones. Nil while the plan answers.
+    static var notice: String? { lock.lock(); defer { lock.unlock() }; return why }
+
+    static func stepIn(_ reason: String) {
+        lock.lock()
+        let first = why != reason
+        why = reason
+        if Date() >= until { until = Date().addingTimeInterval(reason == "usage limit reached" ? 900 : reason == "sign-in needed" ? 0 : 120) }
+        lock.unlock()
+        if first { Log.write("chatgpt: plan can't answer (\(reason)); using the pay-per-token key", key: "chatgpt-fallback") }
+    }
+
+    static func planAnswered() {
+        lock.lock()
+        let was = why
+        why = nil
+        until = .distantPast
+        lock.unlock()
+        if was != nil { Log.write("chatgpt: plan answers again", key: "chatgpt-fallback") }
+    }
+}
+
+/// The plan first, the paid key when it can't answer. `plan` is nil while nobody is signed in.
+struct PlanWithFallback: LLMClient {
+    let plan: LLMClient?
+    /// Reads the key when it is first needed, not before: a build macOS hasn't seen asks for the keychain then.
+    let paid: @Sendable () -> LLMClient?
+
+    func complete(system: String, messages: [ChatMessage], jsonSchema: [String: Any]?, purpose: AIPurpose) async throws -> String {
+        var cause: Error = AIError.signIn
+        var reason = PlanFallback.notice ?? "sign-in needed"
+        if let plan, !PlanFallback.resting {
+            do {
+                let reply = try await plan.complete(system: system, messages: messages, jsonSchema: jsonSchema, purpose: purpose)
+                PlanFallback.planAnswered()
+                return reply
+            } catch {
+                guard let r = PlanFallback.reason(error) else { throw error }
+                (cause, reason) = (error, r)
+            }
+        } else if plan != nil {
+            cause = AIError.planLimit
+        }
+        guard let other = paid() else { throw cause }
+        PlanFallback.stepIn(reason)
+        return try await other.complete(system: system, messages: messages, jsonSchema: jsonSchema, purpose: purpose)
+    }
+}
+
 // MARK: - The client
 
 struct ChatGPTClient: LLMClient {
@@ -523,6 +606,7 @@ struct ChatGPTClient: LLMClient {
         req.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "authorization")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        let started = Date()
         let (bytes, resp) = try await URLSession.shared.bytes(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
@@ -539,7 +623,7 @@ struct ChatGPTClient: LLMClient {
         if var usage = stream.usage {
             // What the same request costs with a pay-per-token key, to show what the plan is worth.
             usage.cost = Usage.listPrice(body["model"] as? String ?? "", usage)
-            Spend.record(usage, purpose: purpose)
+            Spend.record(usage, purpose: purpose, source: "chatgpt:" + (body["model"] as? String ?? ""), started: started)
         }
         return stream.text
     }
@@ -758,6 +842,24 @@ extension ChatGPTPlan {
         let downOutcome = await outcome { _ = try await down.complete(system: "s", messages: [.init(role: .user, text: "u")], jsonSchema: nil, purpose: .check) }
         let afterDown = (await stats())["responses"] as? Int ?? 0
         check(downOutcome != "ok" && afterDown == beforeDown + 2, "a service that stays unavailable is asked twice, no more")
+        // The paid key steps in for a limit, and the plan is left alone for a while after it.
+        struct Paid: LLMClient { func complete(system: String, messages: [ChatMessage], jsonSchema: [String: Any]?, purpose: AIPurpose) async throws -> String { "paid" } }
+        let ask = { (c: LLMClient) async -> String in (try? await c.complete(system: "s", messages: [.init(role: .user, text: "u")], jsonSchema: nil, purpose: .check)) ?? "error" }
+        let guarded = PlanWithFallback(plan: limited, paid: { Paid() })
+        let firstPaid = await ask(guarded)
+        let beforeRest = (await stats())["responses"] as? Int ?? 0
+        let secondPaid = await ask(guarded)
+        let afterRest = (await stats())["responses"] as? Int ?? 0
+        check(firstPaid == "paid" && secondPaid == "paid" && afterRest == beforeRest && PlanFallback.notice == "usage limit reached", "at the usage limit the paid key answers, and the plan isn't asked again straight away")
+        PlanFallback.planAnswered()
+        let healthy = await ask(PlanWithFallback(plan: client, paid: { Paid() }))
+        check(healthy == "Hello, world!" && PlanFallback.notice == nil, "while the plan answers, the paid key is not used")
+        let noKey = await outcome { _ = try await PlanWithFallback(plan: limited, paid: { nil }).complete(system: "s", messages: [.init(role: .user, text: "u")], jsonSchema: nil, purpose: .check) }
+        check(noKey == "planLimit", "without a paid key the plan's own error is shown")
+        PlanFallback.planAnswered()
+        let nobody = await ask(PlanWithFallback(plan: nil, paid: { Paid() }))
+        check(nobody == "paid" && PlanFallback.notice == "sign-in needed", "signed out, the paid key answers and the panel says why")
+        PlanFallback.planAnswered()
         let cut = ChatGPTClient(checkModel: "standin-cut", chatModel: "standin-cut")
         check(await outcome { _ = try await cut.complete(system: "s", messages: [.init(role: .user, text: "u")], jsonSchema: nil, purpose: .check) } == "badResponse", "a reply that stops before it is complete is not used")
 
