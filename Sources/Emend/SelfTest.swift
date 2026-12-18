@@ -405,6 +405,9 @@ enum SelfTest {
                   && Spend.sourceName("openrouter:anthropic/claude-haiku-5.5") == ("OpenRouter", "anthropic/claude-haiku-5.5") && Spend.sourceName("").service == "Not recorded"
                   && Spend.fine(0.00014) == "$0.00014" && Spend.fine(0.0042) == "$0.0042" && Spend.fine(0.25) == "$0.25" && Spend.thousands(985_000) == "985k" && Spend.thousands(9800) == "9.8k",
                   "costs: the export has a line per day, kind, service and model, and the menu bar totals still add up by kind")
+            let logo = ChatGPTLogo.drawn.boundingRect
+            check(logo.minX >= 0 && logo.minY >= 0 && logo.maxX <= 21 && logo.maxY <= 21 && logo.width > 15 && logo.height > 15,
+                  "plan: the ChatGPT logo of the sign-in button is drawn whole, inside its square")
             // The ChatGPT plan stepping aside for a paid key: which errors, and which key.
             let keys = ["openrouter": ModelChoice(check: "anthropic/claude-haiku-5.5", chat: ""), "anthropic": ModelChoice(check: "claude-haiku-5-5", chat: "claude-sonnet-5-5")]
             check(PlanFallback.target(keys)?.provider == .openrouter && PlanFallback.target(keys)?.chat == "anthropic/claude-haiku-5.5"
