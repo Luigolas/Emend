@@ -446,6 +446,8 @@ struct ChatGPTClient: LLMClient {
 
     /// Thinking levels, least first. Checks have to be quick, so they start with none; a rewrite gets a little.
     static let efforts = ["none", "minimal", "low"]
+    /// The thinking level of the natural-wording pass, as an index into `efforts`. `--natural-effort` sets it for a test run.
+    nonisolated(unsafe) static var wordingEffort = 0
 
     func complete(system: String, messages: [ChatMessage], jsonSchema: [String: Any]?, purpose: AIPurpose) async throws -> String {
         let body: [String: Any] = [
@@ -461,7 +463,7 @@ struct ChatGPTClient: LLMClient {
         var lastError: Error = AIError.badResponse
         for _ in 0..<5 {
             var attempt = body
-            let level = max(known.effort, purpose.isFast ? 0 : 2)
+            let level = max(known.effort, purpose == .wording ? ChatGPTClient.wordingEffort : purpose.isFast ? 0 : 2)
             if level < ChatGPTClient.efforts.count { attempt["reasoning"] = ["effort": ChatGPTClient.efforts[level]] }
             if let schema = jsonSchema {
                 if known.noSchema {

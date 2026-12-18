@@ -8,6 +8,7 @@ enum Snapshot {
         let url = URL(fileURLWithPath: dir)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         if CommandLine.arguments.contains("--only-plan") { plan(to: url); print("Snapshots written to \(dir)"); return }
+        if CommandLine.arguments.contains("--only-wording") { wording(to: url); print("Snapshots written to \(dir)"); return }
 
         let card = CardModel()
         card.issues = [
@@ -134,6 +135,18 @@ enum Snapshot {
             }
         }
         print("Snapshots written to \(dir)")
+    }
+
+    /// The card for a natural-wording suggestion (blue, a phrase), dark and light. `--snapshot DIR --only-wording`
+    /// renders just these: they change no setting and read no key.
+    static func wording(to url: URL) {
+        let text = "Could you put some order in this folder? It is a bit chaotic right now."
+        let phrase = (text as NSString).range(of: "put some order in")
+        let model = CardModel()
+        model.issues = [Checker.addContext(Issue(range: phrase, kind: .clarity, original: "put some order in", replacement: "tidy up", explanation: NaturalPrompt.explanation), in: text as NSString)]
+        model.sentence = Sentence(range: NSRange(location: 0, length: 40), text: "Could you put some order in this folder?")
+        render(SuggestionCardView(model: model, actions: .init(accept: { _ in }, dismiss: { _ in })), "card-wording", url)
+        render(SuggestionCardView(model: model, actions: .init(accept: { _ in }, dismiss: { _ in })).environment(\.colorScheme, .light), "card-wording-light", url)
     }
 
     /// The ChatGPT plan: the sign-in in Settings → AI Engine, and plan use next to the paid cost. `--snapshot DIR

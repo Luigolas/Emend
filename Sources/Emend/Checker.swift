@@ -522,17 +522,7 @@ enum CorrectPrompt {
         let had = Set(a)
         let moved = ChatRules.widerFixes ? ChatRules.movedForms(raw, sentence: had) : []
         for c in changes where !ChatRules.touchesLink(c) && !ChatRules.dropsQuestion(c) {
-            var c = c
-            // A removed word leaves a double space behind: take the word next to it into the change.
-            if c.replacement.isEmpty {
-                if let i = words.firstIndex(where: { $0.range.location == c.range.location }), i > 0 {
-                    let r = NSUnionRange(words[i - 1].range, c.range)
-                    c = .init(range: r, original: (original as NSString).substring(with: r), replacement: words[i - 1].word)
-                } else if let i = words.firstIndex(where: { NSMaxRange($0.range) == NSMaxRange(c.range) }), i + 1 < words.count {
-                    let r = NSUnionRange(c.range, words[i + 1].range)
-                    c = .init(range: r, original: (original as NSString).substring(with: r), replacement: words[i + 1].word)
-                } else { continue }
-            }
+            guard var c = withNeighbour(c, words: words, in: original) else { continue }
             // A casual opener keeps the writer's small letter ("ok, but…"); a comma the model added to it still counts.
             if ChatRules.isCasualOpener(c.original), c.replacement.lowercased() != c.replacement,
                c.replacement.filter(\.isLetter).lowercased() == c.original.filter(\.isLetter) {
@@ -548,6 +538,21 @@ enum CorrectPrompt {
         return ChatRules.widerFixes ? ChatRules.capitalisedStart(out, in: original) : out
     }
 
+    /// A removed word leaves a double space behind: the word next to it is taken into the change. Nil when the
+    /// sentence has no other word.
+    static func withNeighbour(_ c: WordDiff.Change, words: [(word: String, range: NSRange)], in original: String) -> WordDiff.Change? {
+        guard c.replacement.isEmpty else { return c }
+        if let i = words.firstIndex(where: { $0.range.location == c.range.location }), i > 0 {
+            let r = NSUnionRange(words[i - 1].range, c.range)
+            return .init(range: r, original: (original as NSString).substring(with: r), replacement: words[i - 1].word)
+        }
+        if let i = words.firstIndex(where: { NSMaxRange($0.range) == NSMaxRange(c.range) }), i + 1 < words.count {
+            let r = NSUnionRange(c.range, words[i + 1].range)
+            return .init(range: r, original: (original as NSString).substring(with: r), replacement: words[i + 1].word)
+        }
+        return nil
+    }
+
     /// "has a" → "have an" is two fixes, not one: same number of words on both sides are paired up.
     private static func split(_ c: WordDiff.Change, in original: String) -> [WordDiff.Change] {
         let o = WordDiff.words(c.original), r = WordDiff.words(c.replacement)
@@ -558,7 +563,7 @@ enum CorrectPrompt {
         }
     }
 
-    private static func lcs(_ a: [String], _ b: [String]) -> Int {
+    static func lcs(_ a: [String], _ b: [String]) -> Int {
         guard !a.isEmpty, !b.isEmpty, a.count * b.count < 40_000 else { return 0 }
         var row = Array(repeating: 0, count: b.count + 1)
         for x in a {
@@ -811,6 +816,19 @@ final class Checker: ObservableObject {
     private var cache: [String: [LocalIssue]] = [:]
     /// Clarity and tone rewrites per sentence (the optional style pass).
     private var styleCache: [String: [LocalIssue]] = [:]
+    /// The self-test's stand-in for the settings that switch the natural-wording pass on.
+    nonisolated(unsafe) static var naturalForTests: Bool?
+    /// Natural-wording suggestions per sentence (`NaturalPrompt`): blue, a phrase each.
+    private var naturalCache: [String: [LocalIssue]] = [:]
+
+    /// Whether the natural-wording pass runs for the language being checked. It is for the languages the writer
+    /// didn't grow up with: in their own they already write the way they mean to.
+    var asksNatural: Bool {
+        if let forced = Checker.naturalForTests { return forced }
+        let s = AppSettings.shared
+        guard s.fluency, !s.disabledKinds.contains(.clarity), !language.isSpaceless else { return false }
+        return s.otherLanguageCode.isEmpty || language.code.prefix(2) != s.language.code.prefix(2)
+    }
     private var inFlight = Set<String>()
     private var requesting = false
     private var rerunAfterRequest = false
@@ -869,12 +887,23 @@ final class Checker: ObservableObject {
             let local = mine.map { (range: NSRange(location: $0.range.location - s.range.location, length: $0.range.length), text: $0.replacement) }
             guard local.allSatisfy({ $0.range.location >= 0 && NSMaxRange($0.range) <= ns.length }) else { continue }
             for l in local.reversed() { ns = ns.replacingCharacters(in: l.range, with: l.text) as NSString }
-            let rest: [LocalIssue] = mine.contains(where: \.kind.isSentenceLevel) ? [] : (cache[key(s.text)] ?? []).compactMap { l in
+            // A rewrite of the whole sentence (tone) replaces everything under it; a blue phrase is one change like any other.
+            let rewritten = mine.contains { $0.kind.isSentenceLevel && $0.range.length * 5 >= s.range.length * 4 }
+            let moved = { (l: LocalIssue) -> LocalIssue? in
                 let lr = NSRange(location: l.location, length: l.length)
                 if local.contains(where: { NSIntersectionRange($0.range, lr).length > 0 || $0.range.location == lr.location }) { return nil }
                 var l = l
                 l.location += local.filter { $0.range.location < lr.location }.reduce(0) { $0 + ($1.text as NSString).length - $1.range.length }
                 return l
+            }
+            let rest: [LocalIssue] = rewritten ? [] : (cache[key(s.text)] ?? []).compactMap(moved)
+            // The blue suggestions still to take stay where they are. One that touched an accepted fix was held back
+            // by it: the sentence is asked about again.
+            var blue: [LocalIssue]? = rewritten ? [] : nil
+            if !rewritten, let had = naturalCache[key(s.text)] {
+                let open = had.filter { h in !local.contains { $0.range == NSRange(location: h.location, length: h.length) && $0.text == h.replacement } }
+                let kept = open.compactMap(moved)
+                if kept.count == open.count { blue = kept }
             }
             // A capital accepted after a full stop can turn one sentence into two: each piece keeps its own fixes,
             // or the ones still to accept would vanish until the model had answered again.
@@ -884,6 +913,7 @@ final class Checker: ObservableObject {
                     cache[key(p.text)] = rest.filter { $0.location >= p.range.location && $0.location + $0.length <= NSMaxRange(p.range) }
                         .map { l in var l = l; l.location -= p.range.location; return l }
                     styleCache[key(p.text)] = []
+                    if rewritten { naturalCache[key(p.text)] = [] }
                     modelSaid[key(p.text)] = modelSaid[key(s.text)]
                 }
                 continue
@@ -891,6 +921,7 @@ final class Checker: ObservableObject {
             let nk = key((ns as String).trimmingCharacters(in: .whitespacesAndNewlines))
             cache[nk] = rest
             styleCache[nk] = []
+            naturalCache[nk] = blue
             modelSaid[nk] = modelSaid[key(s.text)]
         }
     }
@@ -911,11 +942,15 @@ final class Checker: ObservableObject {
     }
 
     /// For `--realtest`: stores a parsed reply for a sentence, as `runAI` does.
-    func seed(sentence: String, fixes: [LocalIssue]? = nil, style: [LocalIssue]? = nil, said: Set<String>? = nil) {
+    func seed(sentence: String, fixes: [LocalIssue]? = nil, style: [LocalIssue]? = nil, natural: [LocalIssue]? = nil, said: Set<String>? = nil) {
         if let fixes { cache[key(sentence)] = fixes; modelSaid[key(sentence)] = said }
         if let style { styleCache[key(sentence)] = style }
+        if let natural { naturalCache[key(sentence)] = natural }
         recompute()
     }
+
+    /// For `--naturaltest`: whether the sentence already has its natural-wording result.
+    func hasNatural(_ sentence: String) -> Bool { naturalCache[key(sentence)] != nil }
 
     /// True when the sentence already has a grammar result (so it won't be sent to the model).
     func isChecked(_ sentence: String) -> Bool { cache[key(sentence)] != nil }
@@ -947,6 +982,7 @@ final class Checker: ObservableObject {
     func invalidate() {
         cache.removeAll()
         styleCache.removeAll()
+        naturalCache.removeAll()
         recompute()
         runAI()
     }
@@ -1017,17 +1053,17 @@ final class Checker: ObservableObject {
             for s in sentences where WordDiff.words(s.text).contains(where: { changed.contains($0.word.lowercased().trimmingCharacters(in: .punctuationCharacters)) }) {
                 cache[key(s.text)] = nil
                 styleCache[key(s.text)] = nil
+                naturalCache[key(s.text)] = nil
             }
             lastTerms = terms
         }
         var ai: [Issue] = []
-        let wantsStyle = AppSettings.shared.fluency || AppSettings.shared.toneCheck
+        let natural = asksNatural
         for s in sentences {
             let k = key(s.text)
-            let style = wantsStyle ? (styleCache[k] ?? []).filter {
-                $0.kind == .tone ? AppSettings.shared.toneCheck : AppSettings.shared.fluency
-            } : []
-            for l in (cache[k] ?? []) + style {
+            // The style pass is asked for tone only: blue comes from the natural-wording pass.
+            let style = AppSettings.shared.toneCheck ? (styleCache[k] ?? []).filter { $0.kind == .tone } : []
+            for l in (cache[k] ?? []) + style + (natural ? naturalCache[k] ?? [] : []) {
                 ai.append(Issue(range: NSRange(location: s.range.location + l.location, length: l.length),
                                 kind: l.kind, original: l.original, replacement: l.replacement, explanation: l.explanation))
             }
@@ -1090,7 +1126,11 @@ final class Checker: ObservableObject {
         }
         let s = AppSettings.shared
         let links = ChatRules.links(in: text)
+        // Red first: a blue suggestion that touches a marked mistake waits until the mistake is dealt with. And the
+        // writer's other language, mixed into this one, is how they write.
+        let red = (ai + local).filter { !$0.kind.isSentenceLevel }
         let merged = (ai + local)
+            .filter { b in b.kind != .clarity || !(red.contains { NSIntersectionRange($0.range, b.range).length > 0 } || NaturalPrompt.dropsBorrowedWord(b, checked: language)) }
             .filter { $0.range.location < quote && !ChatRules.breaksLink($0, links: links, in: text as NSString) }
             .filter { !dismissed.contains($0.dismissKey) && !s.ignoredSuggestions.contains($0.dismissKey) && !s.disabledKinds.contains($0.kind) }
             .sorted { $0.range.location < $1.range.location }
@@ -1135,17 +1175,21 @@ final class Checker: ObservableObject {
 
         let quote = TextTools.quoteStart(text) ?? Int.max
         let sentences = TextTools.sentences(text).filter { $0.text.count >= 3 && $0.range.location < quote }
-        // Grammar first. Once every sentence has that, the optional style pass (clearer sentences, tone).
-        var style = false
+        // Grammar first. Once every sentence has that, the optional passes: natural wording (blue), then tone.
+        // Neither is asked for when its result is switched off under "What to check".
+        enum Pass: String { case grammar = "", natural = "natural|", tone = "style|" }
+        var pass = Pass.grammar
         var pending = sentences.filter { cache[key($0.text)] == nil && !inFlight.contains(key($0.text)) }
-        // Not when both of its results are switched off under "What to check": the request would be for nothing.
-        if pending.isEmpty, (s.fluency && !s.disabledKinds.contains(.clarity)) || (s.toneCheck && !s.disabledKinds.contains(.tone)) {
-            style = true
-            pending = sentences.filter {
-                let k = key($0.text)
-                return styleCache[k] == nil && !inFlight.contains("style|" + k) && WordDiff.words($0.text).count >= 5
-            }
+        let long = { (x: Sentence) in WordDiff.words(x.text).count >= 5 }
+        if pending.isEmpty, asksNatural {
+            pass = .natural
+            pending = sentences.filter { naturalCache[key($0.text)] == nil && !inFlight.contains(Pass.natural.rawValue + key($0.text)) && long($0) }
         }
+        if pending.isEmpty, s.toneCheck, !s.disabledKinds.contains(.tone) {
+            pass = .tone
+            pending = sentences.filter { styleCache[key($0.text)] == nil && !inFlight.contains(Pass.tone.rawValue + key($0.text)) && long($0) }
+        }
+        let style = pass == .tone
         guard !pending.isEmpty else { if status == .checking { status = .idle }; return }
         // Closest to the cursor first; cap the batch so replies stay fast.
         if let c = cursor {
@@ -1166,12 +1210,17 @@ final class Checker: ObservableObject {
         var byID: [Int: String] = [:]
         var keys: [Int: String] = [:]
         for (i, s) in pending.enumerated() { byID[i + 1] = s.text; keys[i + 1] = key(s.text) }
-        let flightKeys = Set(keys.values.map { style ? "style|" + $0 : $0 })
+        let flightKeys = Set(keys.values.map { pass.rawValue + $0 })
         inFlight.formUnion(flightKeys)
         requesting = true
         status = .checking
-        let system = style ? CheckPrompt.system(options) : CorrectPrompt.system(languageName: language.name, dictionary: ChatRules.terms(in: text, checked: language).sorted() + s.dictionary, preferences: s.customInstructions,
-                                                                                                 firstLanguage: s.firstLanguageName(checking: language))
+        let terms = ChatRules.terms(in: text, checked: language).sorted() + s.dictionary
+        let first = s.firstLanguageName(checking: language)
+        let system = switch pass {
+        case .tone: CheckPrompt.system(options)
+        case .natural: NaturalPrompt.system(languageName: language.name, firstLanguage: first, dictionary: terms)
+        case .grammar: CorrectPrompt.system(languageName: language.name, dictionary: terms, preferences: s.customInstructions, firstLanguage: first)
+        }
         let spaceless = language.isSpaceless
         WordDiff.language = language
         ChatRules.sync()
@@ -1184,11 +1233,14 @@ final class Checker: ObservableObject {
             var said: [Int: Set<String>] = [:]
             var unanswered = Set<Int>()
             do {
-                let raw = try await client.complete(system: system, messages: [.init(role: .user, text: user)], jsonSchema: schema, purpose: .check)
-                result = style ? CheckPrompt.parse(raw, sentences: byID)?.mapValues { $0.filter(\.kind.isSentenceLevel) }
-                               : CorrectPrompt.parse(raw, sentences: byID, spaceless: spaceless)
-                if !style, !spaceless, result != nil { said = ChatRules.said(raw, sentences: byID) }
-                if !style, result != nil { unanswered = ChatRules.unanswered(raw, sentences: byID) }
+                let raw = try await client.complete(system: system, messages: [.init(role: .user, text: user)], jsonSchema: schema, purpose: pass == .natural ? .wording : .check)
+                result = switch pass {
+                case .tone: CheckPrompt.parse(raw, sentences: byID)?.mapValues { $0.filter { $0.kind == .tone } }
+                case .natural: NaturalPrompt.parse(raw, sentences: byID)
+                case .grammar: CorrectPrompt.parse(raw, sentences: byID, spaceless: spaceless)
+                }
+                if pass == .grammar, !spaceless, result != nil { said = ChatRules.said(raw, sentences: byID) }
+                if pass == .grammar, result != nil { unanswered = ChatRules.unanswered(raw, sentences: byID) }
                 if result == nil {
                     failure = AIError.badResponse.localizedDescription
                     Log.write("unreadable AI reply (\(raw.count) chars, starts \(raw.prefix(1) == "{" ? "with {" : "without {"))", key: "ai")
@@ -1203,13 +1255,18 @@ final class Checker: ObservableObject {
                     guard let k = keys[id] else { continue }
                     // A sentence that came back empty, or not at all, is asked about once more before it counts as read.
                     if unanswered.contains(id), self.askedAgain.insert(k).inserted { again += 1; continue }
-                    if style { self.styleCache[k] = list } else { self.cache[k] = list; self.modelSaid[k] = said[id] }
+                    switch pass {
+                    case .tone: self.styleCache[k] = list
+                    case .natural: self.naturalCache[k] = list
+                    case .grammar: self.cache[k] = list; self.modelSaid[k] = said[id]
+                    }
                 }
                 if again > 0 { Log.write("AI reply left \(again) of \(result.count) sentences unanswered: asking once more", key: "ai-unanswered") }
                 if self.askedAgain.count > 3000 { self.askedAgain.removeAll() }
                 if self.modelSaid.count > 3000 { self.modelSaid.removeAll() }
                 if self.cache.count > 3000 { self.cache.removeAll() }
                 if self.styleCache.count > 3000 { self.styleCache.removeAll() }
+                if self.naturalCache.count > 3000 { self.naturalCache.removeAll() }
             }
             self.inFlight.subtract(flightKeys)
             self.requesting = false

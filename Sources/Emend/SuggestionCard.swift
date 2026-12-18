@@ -182,7 +182,7 @@ struct SuggestionCardView: View {
             }
         }
         .padding(14)
-        .frame(width: (model.current?.kind.isSentenceLevel ?? false) || model.issues.count > 1 ? 420 : 330, alignment: .leading)
+        .frame(width: (model.current.map { $0.kind.isSentenceLevel && WordDiff.words($0.original).count > 6 } ?? false) || model.issues.count > 1 ? 420 : 330, alignment: .leading)
         .cardSurface()
     }
 }

@@ -62,6 +62,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--naturaltest"), i + 1 < CommandLine.arguments.count, CommandLine.arguments[i + 1] == "configured" {
+            // What the app would mark in blue (natural wording) for the sentences in a file. See `NaturalSet`.
+            if Bundle.main.bundleIdentifier == nil { UserDefaults.standard.addSuite(named: AppIdentity.fallbackID) }
+            guard let f = CommandLine.arguments.firstIndex(of: "--file"), f + 1 < CommandLine.arguments.count, let cases = RealSet.read(CommandLine.arguments[f + 1]) else {
+                print("Name a readable file of sentences with --file."); exit(1)
+            }
+            Task {
+                guard let client = try? AI.client() else { print("No AI set up."); exit(1) }
+                let s = AppSettings.shared
+                await NaturalSet.run(client, label: s.engine == .cloud ? "\(ChatGPTPlan.forcedModel.map { "chatgpt: " + $0 } ?? "\(s.provider.rawValue): \(s.checkModel)")" : s.engine.rawValue, cases: cases)
+                exit(0)
+            }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--realtest"), i + 1 < CommandLine.arguments.count {
             // The owner's own sentences against Grammarly's answers (RealSet): a local model id, or "configured".
             let id = CommandLine.arguments[i + 1]

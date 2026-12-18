@@ -106,11 +106,12 @@ struct SpendEntry: Codable, Equatable {
 
 /// What a request was for, as the totals are split.
 enum SpendKind: String, CaseIterable {
-    case check, complete, chat, explain, test
+    case check, wording, complete, chat, explain, test
 
     var label: String {
         switch self {
         case .check: "Checking"
+        case .wording: "Natural wording"
         case .complete: "Next words"
         case .chat: "Rewrites"
         case .explain: "Explanations"
@@ -121,6 +122,7 @@ enum SpendKind: String, CaseIterable {
     init(_ purpose: AIPurpose) {
         switch purpose {
         case .check: self = .check
+        case .wording: self = .wording
         case .complete: self = .complete
         case .chat: self = .chat
         case .explain: self = .explain
@@ -193,7 +195,7 @@ final class Spend: ObservableObject {
         ?? AppFolder.support.appendingPathComponent("spend.json")
     private let queue = DispatchQueue(label: "emend.spend")
     /// The scoring and test runs from the command line pay for their requests too: they are counted apart.
-    private static let isTestRun = CommandLine.arguments.dropFirst().contains { ["--evaltest", "--realtest", "--aitest", "--localtest", "--spendtest", "--chatgpt"].contains($0) }
+    private static let isTestRun = CommandLine.arguments.dropFirst().contains { ["--evaltest", "--realtest", "--naturaltest", "--aitest", "--localtest", "--spendtest", "--chatgpt"].contains($0) }
 
     private init() { book = read() }
 

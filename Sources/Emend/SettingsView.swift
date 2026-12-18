@@ -299,8 +299,8 @@ struct WritingPane: View {
                     Text("Select one word, by double-clicking it for example, and a card offers other words by meaning. Click one to swap it in.")
                 }
                 Toggle(isOn: $settings.fluency) {
-                    Text("Suggest clearer sentences")
-                    Text("Blue lines offer a clearer or shorter version of a whole sentence. Off, Emend marks mistakes only.")
+                    Text("Suggest more natural wording")
+                    Text("Blue lines mark a phrase a native speaker would put differently, with the wording they would use. The meaning stays the same. Only in languages other than your main one. Off, Emend marks mistakes only.")
                 }
                 Toggle(isOn: $settings.toneCheck) {
                     Text("Check tone")

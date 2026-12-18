@@ -67,14 +67,14 @@ enum RealSet {
         return byID
     }
 
-    static func ask(_ byID: [Int: String], system: String, schema: [String: Any], client: LLMClient) async -> Reply {
+    static func ask(_ byID: [Int: String], system: String, schema: [String: Any], client: LLMClient, purpose: AIPurpose = .check) async -> Reply {
         var r = Reply()
         guard !byID.isEmpty else { return r }
         let user = CheckPrompt.user(byID.sorted { $0.key < $1.key }.map { ($0.key, $0.value) })
         let start = Date()
         // As the app does: a reply with no answer for a sentence is asked for once more.
         for attempt in 0..<2 {
-            do { r.raw = try await client.complete(system: system, messages: [.init(role: .user, text: user)], jsonSchema: schema, purpose: .check) }
+            do { r.raw = try await client.complete(system: system, messages: [.init(role: .user, text: user)], jsonSchema: schema, purpose: purpose) }
             catch { r.error = error.localizedDescription }
             // (A style reply has another shape and never reads as unanswered.)
             if r.error != nil || ChatRules.unanswered(r.raw, sentences: byID).isEmpty { break }

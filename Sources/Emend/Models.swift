@@ -198,7 +198,7 @@ enum IssueKind: String, Codable, CaseIterable, Identifiable {
         case .grammar: "Grammar"
         case .punctuation: "Punctuation"
         case .capitalization: "Capitalization"
-        case .clarity: "Clarity"
+        case .clarity: "Wording"
         case .tone: "Tone"
         }
     }
@@ -221,7 +221,7 @@ enum IssueKind: String, Codable, CaseIterable, Identifiable {
         case .grammar: "Agreement, tense, articles and word forms"
         case .punctuation: "Missing full stops, question marks and commas"
         case .capitalization: "Capital letters at the start of sentences and for names"
-        case .clarity: "Sentences that could be clearer or shorter"
+        case .clarity: "Phrases a native speaker would put differently"
         case .tone: "Sentences that don't fit your tone"
         }
     }
@@ -234,7 +234,8 @@ enum IssueKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// Word-level issues get a wavy line, sentence-level ones a straight or dashed line.
+    /// Mistakes get a wavy line; wording (blue, a phrase) and tone (purple, a whole sentence) a straight or dashed
+    /// one. These two are offers, not corrections: taken one at a time, and never part of "fix all".
     var isSentenceLevel: Bool { self == .clarity || self == .tone }
 }
 

@@ -247,6 +247,57 @@ enum SelfTest {
                       "terms: a guess a letter or so away from such a word is still left to the model")
                 ChatRules.ownForTests = nil
             }
+            // Natural wording (blue): the model's version of a sentence, cut into phrases.
+            WordDiff.language = en
+            let blue = { (a: String, b: String) in NaturalPrompt.issues(from: a, to: b).map { "\($0.original)>\($0.replacement)" } }
+            let party = "We made a party for her birthday and it was very funny."
+            check(blue(party, "We threw a party for her birthday and it was really fun.") == ["made>threw", "very funny.>really fun."]
+                  && NaturalPrompt.issues(from: party, to: "We threw a party for her birthday and it was really fun.").allSatisfy { $0.kind == .clarity }
+                  && blue(party, party).isEmpty, "natural: each phrase the model worded differently is one blue suggestion")
+            check(blue("Could you put some order in this folder?", "Would you mind organising these files for me, please?").isEmpty
+                  && blue("ok see you at 5 then, bring the cable", "OK, see you at 5 then. Bring the cable.").isEmpty
+                  && blue("I will send it tomorrow morning for sure", "I'll send it tomorrow morning for sure").isEmpty
+                  && blue("It costs 30 euros and arrives in two days", "It costs 35 euros and arrives in two days").isEmpty,
+                  "natural: a rewrite, punctuation, a contraction or a changed number is not a wording suggestion")
+            check(blue("In the actuality I work from home three days per week.", "I currently work from home three days per week.") == ["In the actuality I>I currently"]
+                  && blue("ok bro, I will decide tomorrow and I say you something", "ok bro, I will decide tomorrow and let you know") == ["I say you something>let you know"],
+                  "natural: changes a word apart are one phrase, not halves that make no sense alone")
+            check(blue("I passed the afternoon on it, so tell me if you have some doubt and we made a party after, it was very funny",
+                       "I spent the afternoon on it, so let me know if you have any questions and we threw a party after, it was really fun").isEmpty,
+                  "natural: more than three changes in a sentence is a rewrite in pieces")
+            if !AppSettings.shared.disabledKinds.contains(.clarity) {
+                Checker.naturalForTests = true
+                let c = Checker()
+                let typed = "I passed the whole afternoon in the printer and it were very funny."
+                c.load(typed)
+                c.seed(sentence: typed, fixes: CorrectPrompt.issues(from: typed, to: "I passed the whole afternoon in the printer and it was very funny."),
+                       natural: NaturalPrompt.issues(from: typed, to: "I spent the whole afternoon on the printer and it was really fun."))
+                let offers = c.issues.filter { $0.kind == .clarity }
+                check(offers.contains { $0.original == "passed" && $0.replacement == "spent" } && !offers.contains { $0.original.contains("were") }
+                      && c.issues.contains { $0.original == "were" && $0.replacement == "was" }, "natural live: a blue suggestion that touches a marked mistake waits for it")
+                let reds = c.issues.filter { !$0.kind.isSentenceLevel }
+                let fixed = GrammarService.applyAll(reds, to: typed)
+                c.didAccept(reds)
+                c.load(fixed)
+                check(fixed.contains("it was") && !c.hasNatural(fixed), "natural live: after the mistake is fixed the sentence is asked about again")
+                let clean = "I passed the whole afternoon there and we made a party later."
+                c.load(clean)
+                c.seed(sentence: clean, fixes: [], natural: NaturalPrompt.issues(from: clean, to: "I spent the whole afternoon there and we threw a party later."))
+                let first = c.issues.filter { $0.original == "passed" }
+                let after = GrammarService.applyAll(first, to: clean)
+                c.didAccept(first)
+                c.load(after)
+                let left = c.issues.filter { $0.kind == .clarity }
+                check(first.count == 1 && left.count == 1 && left[0].original == "made" && (after as NSString).substring(with: left[0].range) == "made",
+                      "natural live: taking one blue suggestion leaves the other in its place")
+                Checker.naturalForTests = nil
+                ChatRules.ownForTests = [es, en]
+                let mixed = Issue(range: NSRange(location: 0, length: 8), kind: .clarity, original: "así easy", replacement: "así de fácil", explanation: "")
+                let plainOffer = Issue(range: NSRange(location: 0, length: 6), kind: .clarity, original: "passed", replacement: "spent", explanation: "")
+                check(!NSSpellChecker.shared.availableLanguages.contains(es.spellCode) || (NaturalPrompt.dropsBorrowedWord(mixed, checked: es) && !NaturalPrompt.dropsBorrowedWord(plainOffer, checked: en)),
+                      "natural: a suggestion never takes away a word of the writer's other language")
+                ChatRules.ownForTests = nil
+            }
             check(ChatRules.unanswered("{\"sentences\":[{\"id\":1,\"text\":\"\"},{\"id\":2,\"text\":\"Fine.\"}]}", sentences: [1: "It is fine.", 2: "Fine.", 3: "Ok then."]) == [1, 3]
                   && ChatRules.unanswered("not json", sentences: [1: "It is fine."]).isEmpty, "chat: a sentence the model returned empty or left out counts as unanswered")
             // A moved word is one suggestion, not an addition here and a removal there.

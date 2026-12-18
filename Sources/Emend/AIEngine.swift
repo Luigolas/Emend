@@ -10,7 +10,8 @@ struct ChatMessage: Equatable {
 }
 
 enum AIPurpose {
-    case check, chat, complete, explain
+    /// `wording`: the natural-wording pass (blue suggestions), counted apart from the checks so its cost shows.
+    case check, chat, complete, explain, wording
     /// Live checks, explanations and next-word suggestions use the fast model.
     var isFast: Bool { self != .chat }
 }
